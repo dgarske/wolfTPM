@@ -8,8 +8,8 @@
     `TPM_FieldUpgrade` command the boot loader requires. An update found in
     the boot loader is resumed.
   - `ifx_fw_extract` splits an SLB9670 `.BIN` into the manifest and data files.
-  - An SLI9670 or SLM9670 image names its part, and the update is refused when
-    that differs from the vendor string the TPM reports.
+  - The update is refused before it starts when the image is for a different
+    part.
 
 * Added `wolfTPM2_AllocatePCRBanks` for changing which PCR banks a TPM allocates.
   - Added `examples/pcr/allocate` to report and re-provision the banks.
