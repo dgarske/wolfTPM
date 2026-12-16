@@ -25447,6 +25447,7 @@ static void test_fwtpm_session_hmac_sweep(void)
                         handles[h] = polH;
                         break;
                     case FW_HK_NV_INDEX:
+                    case FW_HK_NV_DEFINED:
                         handles[h] = nvIdx;
                         break;
                     case FW_HK_ENDORSEMENT:
@@ -37016,6 +37017,240 @@ static void test_fwtpm_nv_define_data_size(void)
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("NV_DefineSpace dataSize limit:", 0);
 }
+
+/* Build TPM2_NV_DefineSpace2 with the given handleType selector. An external
+ * selector carries a TPMA_NV_EXP, attrHigh being its bits 63:32. */
+static int fwtpm_build_nv_define_exp(UINT32 idx, byte handleType,
+    UINT32 attrHigh, UINT32 attrs, const byte* policy, UINT16 policySz)
+{
+    int cmdSz = 0;
+    int pubStart;
+
+    PutU16BE(gCmd + cmdSz, TPM_ST_SESSIONS); cmdSz += 2;
+    PutU32BE(gCmd + cmdSz, 0); cmdSz += 4;
+    PutU32BE(gCmd + cmdSz, TPM_CC_NV_DefineSpace2); cmdSz += 4;
+    PutU32BE(gCmd + cmdSz, TPM_RH_OWNER); cmdSz += 4;
+    cmdSz = AppendPwAuth(gCmd, cmdSz, NULL, 0);
+    PutU16BE(gCmd + cmdSz, 0); cmdSz += 2;  /* TPM2B_AUTH, empty */
+    pubStart = cmdSz;
+    PutU16BE(gCmd + cmdSz, 0); cmdSz += 2;
+    gCmd[cmdSz++] = handleType;
+    PutU32BE(gCmd + cmdSz, idx); cmdSz += 4;
+    PutU16BE(gCmd + cmdSz, TPM_ALG_SHA256); cmdSz += 2;
+    if (handleType == (byte)TPM_HT_EXTERNAL_NV) {
+        PutU32BE(gCmd + cmdSz, attrHigh); cmdSz += 4;
+    }
+    PutU32BE(gCmd + cmdSz, attrs); cmdSz += 4;
+    PutU16BE(gCmd + cmdSz, policySz); cmdSz += 2;
+    if (policySz > 0) {
+        memcpy(gCmd + cmdSz, policy, policySz); cmdSz += policySz;
+    }
+    PutU16BE(gCmd + cmdSz, 8); cmdSz += 2;  /* dataSize */
+    PutU16BE(gCmd + pubStart, (UINT16)(cmdSz - pubStart - 2));
+    PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    return cmdSz;
+}
+
+static TPM_RC fwtpm_send_nv_handle_cmd(FWTPM_CTX* ctx, UINT32 cc,
+    UINT32 nvIndex)
+{
+    int cmdSz, rspSize = 0;
+
+    cmdSz = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, cc);
+    PutU32BE(gCmd + cmdSz, nvIndex); cmdSz += 4;
+    PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    FWTPM_ProcessCommand(ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    return GetRspRC(gRsp);
+}
+
+/* An external NV index (TPM_HT_EXTERNAL_NV) is defined with NV_DefineSpace2,
+ * used with owner authorization (Part 2 Table 69 has no external range in
+ * TPMI_RH_NV_AUTH), read back with NV_ReadPublic2 and kept in the journal.
+ * No permanent index (TPM_HT_PERMANENT_NV) can ever be defined or found. */
+static void test_fwtpm_nv_external(void)
+{
+    FWTPM_CTX ctx;
+    int i, cmdSz, rspSize, pos;
+    UINT32 ext = 0x11000051;
+    UINT32 attrs = TPMA_NV_OWNERWRITE | TPMA_NV_OWNERREAD | TPMA_NV_NO_DA;
+    const byte data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    byte digest[WC_SHA256_DIGEST_SIZE];
+    UINT16 pubSz, nameSz;
+    UINT32 count;
+    byte moreData;
+#ifndef FWTPM_NO_POLICY
+    UINT32 sessH;
+    byte params[4];
+    byte policy[WC_SHA256_DIGEST_SIZE];
+#endif
+
+    memset(gTnvBuf, 0, sizeof(gTnvBuf));
+    TnvSetHal(&ctx);
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+    /* A command ending before the selector is short, not a bad selector */
+    cmdSz = fwtpm_build_nv_define_exp(ext, (byte)TPM_HT_EXTERNAL_NV, 0, attrs, NULL, 0);
+    cmdSz = 10 + 4 + 13 + 2 + 2;  /* header, authHandle, auth area, auth,
+                                   * publicInfo.size */
+    PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_INSUFFICIENT | TPM_RC_P | TPM_RC_2);
+    /* Expanded attributes have no defined behavior and are refused */
+    cmdSz = fwtpm_build_nv_define_exp(ext, (byte)TPM_HT_EXTERNAL_NV,
+        0x00000001 /* bit 32, ENCRYPTION */, attrs, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2);
+    /* A permanent index cannot be defined */
+    cmdSz = fwtpm_build_nv_define_exp(0x12000051, (byte)TPM_HT_PERMANENT_NV,
+        0, attrs, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_HANDLE | TPM_RC_P | TPM_RC_2);
+    /* Both are refused ahead of the dataSize limit */
+    PutU16BE(gCmd + cmdSz - 2, FWTPM_MAX_NV_DATA + 1);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_HANDLE | TPM_RC_P | TPM_RC_2);
+    cmdSz = fwtpm_build_nv_define_exp(ext, (byte)TPM_HT_EXTERNAL_NV,
+        0x00000001, attrs, NULL, 0);
+    PutU16BE(gCmd + cmdSz - 2, FWTPM_MAX_NV_DATA + 1);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2);
+    /* The index must be in the range the selector names */
+    cmdSz = fwtpm_build_nv_define_exp(0x01000051, (byte)TPM_HT_EXTERNAL_NV,
+        0, attrs, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_VALUE | TPM_RC_P | TPM_RC_2);
+    cmdSz = BuildNvDefineCmd(gCmd, ext, 8, attrs);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_VALUE | TPM_RC_P | TPM_RC_2);
+
+    cmdSz = fwtpm_build_nv_define_exp(ext, (byte)TPM_HT_EXTERNAL_NV, 0,
+        attrs, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    /* NV_ReadPublic has no form for it; NV_ReadPublic2 returns the
+     * TPMS_NV_PUBLIC_EXP_ATTR arm and its Name hashes that arm */
+    AssertIntEQ(fwtpm_send_nv_handle_cmd(&ctx, TPM_CC_NV_ReadPublic, ext),
+        TPM_RC_HANDLE | TPM_RC_1);
+    AssertIntEQ(fwtpm_send_nv_handle_cmd(&ctx, TPM_CC_NV_ReadPublic2, ext),
+        TPM_RC_SUCCESS);
+    pos = TPM2_HEADER_SIZE;
+    pubSz = GetU16BE(gRsp + pos); pos += 2;
+    AssertIntEQ(pubSz, 1 + 4 + 2 + 8 + 2 + 2);
+    AssertIntEQ(gRsp[pos], TPM_HT_EXTERNAL_NV);
+    AssertIntEQ(GetU32BE(gRsp + pos + 1), ext);
+    AssertIntEQ(GetU32BE(gRsp + pos + 7), 0);
+    AssertIntEQ(GetU32BE(gRsp + pos + 11), attrs);
+    AssertIntEQ(wc_Sha256Hash(gRsp + pos + 1, (word32)(pubSz - 1), digest),
+        0);
+    pos += pubSz;
+    nameSz = GetU16BE(gRsp + pos); pos += 2;
+    AssertIntEQ(nameSz, 2 + WC_SHA256_DIGEST_SIZE);
+    AssertIntEQ(GetU16BE(gRsp + pos), TPM_ALG_SHA256);
+    AssertIntEQ(memcmp(gRsp + pos + 2, digest, sizeof(digest)), 0);
+
+    /* Owner authorization reads and writes it; the index itself is not a
+     * TPMI_RH_NV_AUTH */
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Write, ext, data,
+        sizeof(data), 0), TPM_RC_SUCCESS);
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Read, ext, NULL,
+        sizeof(data), 0), TPM_RC_SUCCESS);
+    AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE + 4), sizeof(data));
+    AssertIntEQ(memcmp(gRsp + TPM2_HEADER_SIZE + 6, data, sizeof(data)), 0);
+    cmdSz = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_NV_Read);
+    PutU32BE(gCmd + cmdSz, ext); cmdSz += 4;
+    PutU32BE(gCmd + cmdSz, ext); cmdSz += 4;
+    cmdSz = AppendPwAuth(gCmd, cmdSz, NULL, 0);
+    PutU16BE(gCmd + cmdSz, 8); cmdSz += 2;
+    PutU16BE(gCmd + cmdSz, 0); cmdSz += 2;
+    PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_VALUE | TPM_RC_H | TPM_RC_1);
+
+    /* A permanent index is in type for the NV commands but never found */
+    AssertIntEQ(fwtpm_send_nv_handle_cmd(&ctx, TPM_CC_NV_ReadPublic2,
+        0x12000051), TPM_RC_HANDLE | TPM_RC_H | TPM_RC_1);
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Read, 0x12000051, NULL, 8, 0),
+        TPM_RC_HANDLE | TPM_RC_H | TPM_RC_2);
+    AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_UndefineSpace, 0x12000051),
+        TPM_RC_VALUE | TPM_RC_H | TPM_RC_2);
+
+    /* GetCapability lists the external range and an empty permanent one */
+    AssertIntEQ(getcap_handle_page_ex(&ctx, HR_EXTERNAL_NV, 8, &moreData,
+        &count), ext);
+    AssertIntEQ(count, 1);
+    AssertIntEQ(getcap_handle_page_ex(&ctx, HR_PERMANENT_NV, 8, &moreData,
+        &count), 0);
+    AssertIntEQ(count, 0);
+    /* The ordinary range does not include it */
+    getcap_handle_page_ex(&ctx, HR_NV_INDEX, 8, &moreData, &count);
+    for (i = 0; i < (int)count; i++) {
+        AssertIntNE(GetU32BE(gRsp + TPM2_HEADER_SIZE + 9 + i * 4), ext);
+    }
+
+    /* The index and its data survive a reload of the journal */
+    AssertIntEQ(FWTPM_NV_Save(&ctx), TPM_RC_SUCCESS);
+    FWTPM_Cleanup(&ctx);
+    TnvSetHal(&ctx);
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Read, ext, NULL,
+        sizeof(data), 0), TPM_RC_SUCCESS);
+    AssertIntEQ(memcmp(gRsp + TPM2_HEADER_SIZE + 6, data, sizeof(data)), 0);
+
+    AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_UndefineSpace, ext),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(fwtpm_send_nv_handle_cmd(&ctx, TPM_CC_NV_ReadPublic2, ext),
+        TPM_RC_HANDLE | TPM_RC_H | TPM_RC_1);
+
+#ifndef FWTPM_NO_POLICY
+    /* A platform external index with POLICY_DELETE goes through
+     * NV_UndefineSpaceSpecial */
+    PutU32BE(params, TPM_CC_NV_UndefineSpaceSpecial);
+    sessH = StartPolicyWith(&ctx, TPM_SE_TRIAL, TPM_CC_PolicyCommandCode,
+        params, 4, policy);
+    FlushHandle(&ctx, sessH);
+    cmdSz = fwtpm_build_nv_define_exp(ext, (byte)TPM_HT_EXTERNAL_NV, 0,
+        TPMA_NV_PLATFORMCREATE | TPMA_NV_POLICY_DELETE | TPMA_NV_POLICYWRITE |
+        TPMA_NV_POLICYREAD | TPMA_NV_NO_DA, policy, sizeof(policy));
+    PutU32BE(gCmd + TPM2_HEADER_SIZE, TPM_RH_PLATFORM);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    sessH = StartPolicyWith(&ctx, TPM_SE_POLICY, TPM_CC_PolicyCommandCode,
+        params, 4, NULL);
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0,
+        TPM_CC_NV_UndefineSpaceSpecial);
+    PutU32BE(gCmd + pos, ext); pos += 4;
+    PutU32BE(gCmd + pos, TPM_RH_PLATFORM); pos += 4;
+    PutU32BE(gCmd + pos, 18); pos += 4;
+    PutU32BE(gCmd + pos, sessH); pos += 4;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    gCmd[pos++] = 0;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU32BE(gCmd + pos, TPM_RS_PW); pos += 4;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    gCmd[pos++] = 0;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(fwtpm_send_nv_handle_cmd(&ctx, TPM_CC_NV_ReadPublic2, ext),
+        TPM_RC_HANDLE | TPM_RC_H | TPM_RC_1);
+#endif
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("NV external index:", 0);
+}
 #endif /* !FWTPM_NO_NV */
 
 #if defined(HAVE_ECC) && !defined(FWTPM_NO_ECC_ENCRYPT)
@@ -46516,6 +46751,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
         test_fwtpm_nv_definespace2();
         test_fwtpm_nv_definespace2_truncated();
         test_fwtpm_nv_define_data_size();
+        test_fwtpm_nv_external();
 #endif
 #if defined(HAVE_ECC) && !defined(FWTPM_NO_ECC_ENCRYPT)
         test_fwtpm_ecc_encrypt();
