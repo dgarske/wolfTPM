@@ -6173,6 +6173,9 @@ int wolfTPM2_SignHash(WOLFTPM2_DEV* dev, WOLFTPM2_KEY* key,
 #define TPM_SIG_CMD_OVERHEAD 176
 #endif
 
+#define TPM_SEALSQ_MANUFACTURER    0x5345414CUL /* "SEAL" */
+#define TPM_QVAULT_VENDOR_STRING_1 0x51566175UL /* "QVau" of "QVault TPM" */
+
 /* extraSz is the caller's other variable-length parameters (digest, context),
  * which the fixed overhead estimate does not cover. */
 static int wolfTPM2_CheckSigInputBuffer(int sigSz, int extraSz)
@@ -6225,13 +6228,6 @@ static int wolfTPM2_CheckSigInputBuffer(int sigSz, int extraSz)
     if (inputBuffer == 0) {
         return TPM_RC_VALUE; /* nonsensical limit, treat as unreadable */
     }
-    if ((UINT32)sigSz > inputBuffer) {
-    #ifdef DEBUG_WOLFTPM
-        printf("Signature size check: signature %d bytes exceeds the TPM's "
-            "%u byte input buffer\n", sigSz, (unsigned int)inputBuffer);
-    #endif
-        return BUFFER_E;
-    }
 
     /* The whole command has to fit too, and that is the limit this guard
      * exists to respect, so an unreadable or malformed answer fails closed
@@ -6276,6 +6272,40 @@ static int wolfTPM2_CheckSigInputBuffer(int sigSz, int extraSz)
             (unsigned int)props->tpmProperty[i].value);
     #endif
         return BUFFER_E;
+    }
+
+    if ((UINT32)sigSz > inputBuffer) {
+        /* The SealSQ QVault reports a 1024 byte input buffer but verifies
+         * every ML-DSA signature (up to 4627 bytes), so only its command size
+         * limit applies. The Infineon SLB9678 also reports 1024 and hangs on
+         * those signatures, so the part has to be identified by name. */
+        XMEMSET(&in, 0, sizeof(in));
+        XMEMSET(&out, 0, sizeof(out));
+        in.capability = TPM_CAP_TPM_PROPERTIES;
+        in.property = TPM_PT_MANUFACTURER;
+        in.propertyCount = 2; /* and TPM_PT_VENDOR_STRING_1 */
+        rc = TPM2_GetCapability(&in, &out);
+        if (rc != TPM_RC_SUCCESS) {
+        #ifdef DEBUG_WOLFTPM
+            printf("Signature size check: cannot read "
+                "TPM_PT_MANUFACTURER (0x%x), refusing a %d byte "
+                "signature\n", rc, sigSz);
+        #endif
+            return rc;
+        }
+        if (out.capabilityData.capability != TPM_CAP_TPM_PROPERTIES ||
+                props->count < 2 ||
+                props->tpmProperty[0].property != TPM_PT_MANUFACTURER ||
+                props->tpmProperty[0].value != TPM_SEALSQ_MANUFACTURER ||
+                props->tpmProperty[1].property != TPM_PT_VENDOR_STRING_1 ||
+                props->tpmProperty[1].value != TPM_QVAULT_VENDOR_STRING_1) {
+        #ifdef DEBUG_WOLFTPM
+            printf("Signature size check: signature %d bytes exceeds the "
+                "TPM's %u byte input buffer\n", sigSz,
+                (unsigned int)inputBuffer);
+        #endif
+            return BUFFER_E;
+        }
     }
 
     return TPM_RC_SUCCESS;

@@ -121,6 +121,11 @@ pick_available_port() {
 #                   server fails unless each size check made one query
 #   sig-cap-short   GetCapability returns one property a query, and the server
 #                   fails unless each size check made two
+#   sig-cap-qvault  GetCapability names the QVault, with an input buffer
+#                   smaller than an ML-DSA signature
+#   sig-cap-slb9678 The same limits on a part named SLB9678
+#   sig-cap-other-mfg    The QVault name from another manufacturer
+#   sig-cap-vendor-fail  The same limits, and the vendor query fails
 run_mock_tpm_test() {
     local mode="$1"
     local port server_pid rc
@@ -137,7 +142,14 @@ mode = sys.argv[2]
 
 # TPM_PT_INPUT_BUFFER, TPM_PT_HR_TRANSIENT_MIN, TPM_PT_MAX_COMMAND_SIZE
 SIG_PROPS = [(0x10D, 2048), (0x10E, 3), (0x11E, 1500)]
-SIG_QUERIES = {"sig-cap-full": 2, "sig-cap-short": 4}
+SIG_QUERIES = {"sig-cap-full": 2, "sig-cap-short": 4, "sig-cap-qvault": 3,
+    "sig-cap-slb9678": 3, "sig-cap-other-mfg": 3, "sig-cap-vendor-fail": 3}
+# TPM_PT_MANUFACTURER, TPM_PT_VENDOR_STRING_1
+SIG_VENDORS = {"sig-cap-qvault": b"SEALQVau", "sig-cap-slb9678": b"IFX\0SLB9",
+    "sig-cap-other-mfg": b"IFX\0QVau", "sig-cap-vendor-fail": b"SEALQVau"}
+if mode in SIG_VENDORS:
+    mfg, vendor = struct.unpack(">II", SIG_VENDORS[mode])
+    SIG_PROPS = [(0x105, mfg), (0x106, vendor), (0x10D, 1024), (0x11E, 6144)]
 sig_queries = 0
 
 def recv_exact(conn, size):
@@ -169,8 +181,10 @@ def respond(command):
     cc = struct.unpack(">I", command[6:10])[0]
     if mode in SIG_QUERIES and cc == 0x17A:  # GetCapability
         cap, prop, count = struct.unpack(">III", command[10:22])
-        if cap == 6 and prop in (0x10D, 0x11E):  # TPM_CAP_TPM_PROPERTIES
+        if cap == 6 and prop in (0x105, 0x10D, 0x11E):  # TPM_CAP_TPM_PROPERTIES
             sig_queries += 1
+            if mode == "sig-cap-vendor-fail" and prop == 0x105:
+                return 0x101, b""  # TPM_RC_FAILURE
             if mode == "sig-cap-short":
                 count = 1
             props = [p for p in SIG_PROPS if p[0] >= prop][:count]
@@ -549,7 +563,9 @@ if [ $IS_SWTPM_MODE -eq 1 ] && [ $HAS_GETENV -eq 1 ] && \
     echo ""
     echo "=== Running mock TPM regressions ==="
     for mode in init-upgrade session-handle cap-selector nonce-fail \
-            open-existing-fail sig-cap-full sig-cap-short; do
+            open-existing-fail sig-cap-full sig-cap-short \
+            sig-cap-qvault sig-cap-slb9678 sig-cap-other-mfg \
+            sig-cap-vendor-fail; do
         run_mock_tpm_test "$mode"
         rc=$?
         if [ $rc -eq 0 ]; then

@@ -769,6 +769,36 @@ static void test_wolfTPM2_SigInputBuffer_Queries(void)
 
     printf("Test TPM Wrapper: %-40s Passed\n", "SigInputBuffer queries:");
 }
+
+/* The test server reports an input buffer of 1024 bytes and a command size of
+ * 6144. Only the QVault may be sent a signature above its input buffer, and a
+ * failed vendor query is reported as such. */
+static void test_wolfTPM2_SigInputBuffer_Vendor(int expected)
+{
+    int fitSz;
+    WOLFTPM2_DEV dev;
+    WOLFTPM2_KEY key;
+    byte digest[32];
+    byte sig[64];
+
+    XMEMSET(&key, 0, sizeof(key));
+    XMEMSET(digest, 0, sizeof(digest));
+    XMEMSET(sig, 0, sizeof(sig));
+
+    AssertIntEQ(wolfTPM2_Init(&dev, NULL, NULL), 0);
+
+    /* the empty key is refused once past the size check */
+    fitSz = 6144 - 176 - (int)sizeof(digest);
+    AssertIntEQ(wolfTPM2_VerifyHashTicket(&dev, &key, sig, fitSz, digest,
+        (int)sizeof(digest), TPM_ALG_NULL, TPM_ALG_SHA256, NULL),
+        expected);
+    AssertIntEQ(wolfTPM2_VerifyHashTicket(&dev, &key, sig, fitSz + 1, digest,
+        (int)sizeof(digest), TPM_ALG_NULL, TPM_ALG_SHA256, NULL), BUFFER_E);
+
+    AssertIntEQ(wolfTPM2_Cleanup(&dev), TPM_RC_SUCCESS);
+
+    printf("Test TPM Wrapper: %-40s Passed\n", "SigInputBuffer vendor:");
+}
 #endif
 
 /* When the SPDM integration harness supplies a trusted pin, route the
@@ -16533,6 +16563,19 @@ int unit_tests(int argc, char *argv[])
     if (argc == 2 && (XSTRCMP(argv[1], "--sig-cap-full") == 0 ||
             XSTRCMP(argv[1], "--sig-cap-short") == 0)) {
         test_wolfTPM2_SigInputBuffer_Queries();
+        return 0;
+    }
+    if (argc == 2 && XSTRCMP(argv[1], "--sig-cap-qvault") == 0) {
+        test_wolfTPM2_SigInputBuffer_Vendor(BAD_FUNC_ARG);
+        return 0;
+    }
+    if (argc == 2 && (XSTRCMP(argv[1], "--sig-cap-slb9678") == 0 ||
+            XSTRCMP(argv[1], "--sig-cap-other-mfg") == 0)) {
+        test_wolfTPM2_SigInputBuffer_Vendor(BUFFER_E);
+        return 0;
+    }
+    if (argc == 2 && XSTRCMP(argv[1], "--sig-cap-vendor-fail") == 0) {
+        test_wolfTPM2_SigInputBuffer_Vendor(TPM_RC_FAILURE);
         return 0;
     }
 #endif
