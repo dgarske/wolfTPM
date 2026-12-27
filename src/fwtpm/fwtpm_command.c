@@ -23342,6 +23342,11 @@ static TPM_RC FwCmd_SignSequenceStart(FWTPM_CTX* ctx, TPM2_Packet* cmd,
                  (obj->pub.objectAttributes & TPMA_OBJECT_restricted)) {
             rc = TPM_RC_KEY | TPM_RC_H | TPM_RC_1;
         }
+        /* SignSequenceComplete refuses an x509sign key, so do not start a
+         * sequence that could never complete */
+        else if (obj->pub.objectAttributes & TPMA_OBJECT_x509sign) {
+            rc = TPM_RC_ATTRIBUTES | TPM_RC_H | TPM_RC_1;
+        }
     }
 
     /* Skip auth area when the client used ST_SESSIONS. SignSequenceStart

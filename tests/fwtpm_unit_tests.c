@@ -8566,17 +8566,17 @@ static void test_fwtpm_signdigest_wrong_digest_size_returns_size(void)
 }
 #endif /* WOLFTPM_HASH_MLDSA && WOLFTPM_MLDSA_SIGN */
 
-/* F-8: SignSequenceComplete with a key whose TPMA_OBJECT_x509sign is SET
- * returns TPM_RC_ATTRIBUTES per Part 3 Sec.20.6.1. x509sign restricts the
- * key to X.509 certificate signing only; SignSequenceComplete is not that
- * channel. */
+/* F-8: a key whose TPMA_OBJECT_x509sign is SET cannot be used in
+ * SignSequenceComplete (Part 3 Sec.20.6.1), so SignSequenceStart refuses
+ * it with TPM_RC_ATTRIBUTES. x509sign restricts the key to X.509
+ * certificate signing only. */
 #ifdef WOLFTPM_HASH_MLDSA
 #ifdef WOLFTPM_MLDSA_SIGN
-static void test_fwtpm_signseqcomplete_x509sign_returns_attributes(void)
+static void test_fwtpm_signseqstart_x509sign_returns_attributes(void)
 {
     FWTPM_CTX ctx;
     int rc, rspSize, pos, cmdSz;
-    UINT32 keyHandle, seqHandle;
+    UINT32 keyHandle;
     /* sign | sensitive | userWithAuth | fixed* | x509sign */
     const UINT32 attrs = 0x00040072 | TPMA_OBJECT_x509sign;
 
@@ -8590,7 +8590,7 @@ static void test_fwtpm_signseqcomplete_x509sign_returns_attributes(void)
     AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
     keyHandle = GetU32BE(gRsp + TPM2_HEADER_SIZE);
 
-    /* SignSequenceStart succeeds (no x509sign check there). */
+    /* SignSequenceStart refuses it, as a sequence could never complete */
     pos = 0;
     PutU16BE(gCmd + pos, TPM_ST_NO_SESSIONS); pos += 2;
     PutU32BE(gCmd + pos, 0); pos += 4;
@@ -8602,33 +8602,10 @@ static void test_fwtpm_signseqcomplete_x509sign_returns_attributes(void)
     rspSize = 0;
     rc = FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
     AssertIntEQ(rc, TPM_RC_SUCCESS);
-    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
-    seqHandle = GetU32BE(gRsp + TPM2_HEADER_SIZE);
-
-    /* SignSequenceComplete rejects the x509sign key. */
-    pos = 0;
-    PutU16BE(gCmd + pos, TPM_ST_SESSIONS); pos += 2;
-    PutU32BE(gCmd + pos, 0); pos += 4;
-    PutU32BE(gCmd + pos, TPM_CC_SignSequenceComplete); pos += 4;
-    PutU32BE(gCmd + pos, seqHandle); pos += 4;
-    PutU32BE(gCmd + pos, keyHandle); pos += 4;
-    PutU32BE(gCmd + pos, 18); pos += 4;
-    PutU32BE(gCmd + pos, TPM_RS_PW); pos += 4;
-    PutU16BE(gCmd + pos, 0); pos += 2;
-    gCmd[pos++] = 0; PutU16BE(gCmd + pos, 0); pos += 2;
-    PutU32BE(gCmd + pos, TPM_RS_PW); pos += 4;
-    PutU16BE(gCmd + pos, 0); pos += 2;
-    gCmd[pos++] = 0; PutU16BE(gCmd + pos, 0); pos += 2;
-    PutU16BE(gCmd + pos, 4); pos += 2;
-    memset(gCmd + pos, 0x11, 4); pos += 4;
-    PutU32BE(gCmd + 2, (UINT32)pos);
-    rspSize = 0;
-    rc = FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
-    AssertIntEQ(rc, TPM_RC_SUCCESS);
-    AssertIntEQ(GetRspRC(gRsp), TPM_RC_ATTRIBUTES);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_ATTRIBUTES | TPM_RC_H | TPM_RC_1);
 
     FWTPM_Cleanup(&ctx);
-    fwtpm_pass("SignSeqComplete x509sign (ATTRIBUTES):", 1);
+    fwtpm_pass("SignSeqStart x509sign (ATTRIBUTES):", 1);
 }
 
 /* F-9: SignSequenceComplete with a restricted key whose message begins
@@ -48519,7 +48496,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #ifdef WOLFTPM_V185
 #ifdef WOLFTPM_HASH_MLDSA
 #ifdef WOLFTPM_MLDSA_SIGN
-    test_fwtpm_signseqcomplete_x509sign_returns_attributes();
+    test_fwtpm_signseqstart_x509sign_returns_attributes();
 #endif /* WOLFTPM_MLDSA_SIGN */
     test_fwtpm_sign_x509sign_returns_attributes();
 #ifdef WOLFTPM_MLDSA_SIGN
