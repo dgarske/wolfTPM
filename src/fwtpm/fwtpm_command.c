@@ -11277,7 +11277,13 @@ static TPM_RC FwCmd_Import(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             sensSeed, sensSeedSz, primeBuf, primeSz,
             privKeyDer, (int)FWTPM_MAX_PRIVKEY_DER, &privKeyDerSz);
     }
-    else if (rc == 0 && primeSz > 0) {
+    else if (rc == 0 && sensType != objectPublic->publicArea.type) {
+        rc = TPM_RC_TYPE | TPM_RC_P | TPM_RC_3;
+    }
+    else if (rc == 0 && primeSz == 0) {
+        rc = TPM_RC_KEY_SIZE | TPM_RC_P | TPM_RC_3;
+    }
+    else if (rc == 0) {
         rc = FwImportReconstructKey(objectPublic, sensType,
             primeBuf, primeSz,
             privKeyDer, (int)FWTPM_MAX_PRIVKEY_DER, &privKeyDerSz, &ctx->rng);

@@ -24881,6 +24881,60 @@ static void test_fwtpm_import_load_attributes(void)
     fwtpm_pass("Import and Load attribute rules:", 0);
 }
 
+#if defined(HAVE_ECC) || (!defined(NO_RSA) && defined(WOLFSSL_KEY_GEN))
+/* The sensitive area of an imported asymmetric key has the type of its
+ * public area and a private value (Part 2 Sec.12.3.2.4) */
+static void test_fwtpm_import_asym_sensitive(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 parentH, keyH;
+    int cmdSz, pubSz, rspSize = 0, i;
+    byte* p;
+    static const UINT16 sensTypes[] = { FW_TEST_CREATE_ALG,
+        FW_TEST_CREATE_ALG == TPM_ALG_ECC ? TPM_ALG_RSA : TPM_ALG_ECC };
+    static const TPM_RC expect[] = { TPM_RC_KEY_SIZE | TPM_RC_P | TPM_RC_3,
+        TPM_RC_TYPE | TPM_RC_P | TPM_RC_3 };
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    parentH = CreatePrimaryHelper(&ctx, FW_TEST_CREATE_ALG);
+    AssertIntNE(parentH, 0);
+
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|noDA|sign */
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, FW_TEST_CREATE_ALG, 0x00040472);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    /* objectHandle | parameterSize | outPublic */
+    pubSz = 2 + GetU16BE(gRsp + TPM2_HEADER_SIZE + 8);
+    AssertIntLE(pubSz, (int)sizeof(gDup.pub));
+    memcpy(gDup.pub, gRsp + TPM2_HEADER_SIZE + 8, (size_t)pubSz);
+    gDup.pubSz = (UINT16)pubSz;
+    FlushHandle(&ctx, keyH);
+    /* size | type | nameAlg | objectAttributes: sensitiveDataOrigin|
+     * userWithAuth|sign */
+    PutU32BE(gDup.pub + 6, 0x00040060);
+
+    for (i = 0; i < (int)(sizeof(sensTypes) / sizeof(sensTypes[0])); i++) {
+        /* sensitiveType | authValue | seedValue | sensitive, all empty */
+        p = gDup.dup + 2;
+        PutU16BE(p, sensTypes[i]); p += 2;
+        PutU16BE(p, 0); p += 2;
+        PutU16BE(p, 0); p += 2;
+        PutU16BE(p, 0); p += 2;
+        gDup.dupSz = (UINT16)(p - gDup.dup);
+        PutU16BE(gDup.dup, (UINT16)(gDup.dupSz - 2));
+        gDup.seedSz = 0;
+        AssertIntEQ(DupImport(&ctx, parentH, NULL, 0, TPM_ALG_NULL, 0, &gDup),
+            expect[i]);
+    }
+
+    FlushHandle(&ctx, parentH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Import asymmetric sensitive area:", 0);
+}
+#endif
+
 /* Give the seedValue of the unwrapped TPM2B_SENSITIVE in blob->dup seedSz
  * octets, keeping the leading ones it has */
 static void DupSetSeedSize(DupBlob* blob, UINT16 seedSz)
@@ -48989,6 +49043,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_import_known_duplicate();
     test_fwtpm_import_empty_keyedhash_auth();
     test_fwtpm_import_load_attributes();
+#if defined(HAVE_ECC) || (!defined(NO_RSA) && defined(WOLFSSL_KEY_GEN))
+    test_fwtpm_import_asym_sensitive();
+#endif
     test_fwtpm_import_seed_value_size();
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(WOLFTPM_SMALL_STACK)
     test_fwtpm_duplicate_rewrap_alloc_failure();
