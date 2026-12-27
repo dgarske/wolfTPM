@@ -20165,6 +20165,11 @@ static void test_fwtpm_nv_buffer_max(void)
     UINT32 keyH;
 #endif
 
+    if (FWTPM_MAX_NV_DATA < MAX_NV_BUFFER_SIZE + 8) {
+        printf("Test fwTPM: %-6s %-42s Skipped\n", "",
+            "NV buffer maximum:");
+        return;
+    }
     memset(&ctx, 0, sizeof(ctx));
     AssertIntEQ(fwtpm_test_startup(&ctx), 0);
 
@@ -20352,6 +20357,11 @@ static void test_fwtpm_nv_define_consistency(void)
     int i, cmdSz, rspSize;
     const int authEnd = TPM2_HEADER_SIZE + 4 + 13 + 2 + (int)sizeof(auth);
 
+    if (FWTPM_MAX_NV_DATA < MAX_NV_BUFFER_SIZE + 1) {
+        printf("Test fwTPM: %-6s %-42s Skipped\n", "",
+            "NV_DefineSpace consistency:");
+        return;
+    }
     memset(&ctx, 0, sizeof(ctx));
     AssertIntEQ(fwtpm_test_startup(&ctx), 0);
     memset(auth, 0x11, sizeof(auth));
@@ -37328,6 +37338,8 @@ static void test_fwtpm_nv_define_data_size(void)
         rspSize = 0;
         FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
         AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+        AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_UndefineSpace, idx),
+            TPM_RC_SUCCESS);
         idx++;
     }
 
