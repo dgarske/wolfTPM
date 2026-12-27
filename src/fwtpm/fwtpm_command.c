@@ -3733,7 +3733,8 @@ static int FwMlkemPubKeySize(TPMI_MLKEM_PARAMETER_SET ps)
  * invalid Hash-ML-DSA hash (TPM_RC_HASH), and invalid ML-KEM symmetric
  * parameters (TPM_RC_SYMMETRIC). When checkPubSize is set, the caller-supplied
  * unique public key must match the parameter set (TPM_RC_KEY_SIZE). A type
- * the build does not have is refused (TPM_RC_TYPE). */
+ * the build does not have is refused (TPM_RC_TYPE), and a SYMCIPHER key needs
+ * a supported algorithm, keyBits and mode. */
 static TPM_RC FwValidatePublicTemplate(const TPMT_PUBLIC* pub,
     int checkPubSize)
 {
@@ -3808,10 +3809,30 @@ static TPM_RC FwValidatePublicTemplate(const TPMT_PUBLIC* pub,
 #ifdef HAVE_ECC
         case TPM_ALG_ECC:
 #endif
+            break;
 #ifndef NO_AES
         case TPM_ALG_SYMCIPHER:
-#endif
+            if (pub->parameters.symDetail.sym.algorithm == TPM_ALG_NULL) {
+                rc = TPM_RC_SYMMETRIC;
+            }
+            /* The mode of a SYMCIPHER key is TPMI_ALG_SYM_MODE+ */
+            else if (pub->parameters.symDetail.sym.mode.sym ==
+                    TPM_ALG_NULL) {
+                if (pub->parameters.symDetail.sym.algorithm != TPM_ALG_AES) {
+                    rc = TPM_RC_SYMMETRIC;
+                }
+                else if (pub->parameters.symDetail.sym.keyBits.sym != 128 &&
+                        pub->parameters.symDetail.sym.keyBits.sym != 192 &&
+                        pub->parameters.symDetail.sym.keyBits.sym != 256) {
+                    rc = TPM_RC_KEY_SIZE;
+                }
+            }
+            else {
+                rc = FwTestSymDef(
+                    (const TPMT_SYM_DEF*)&pub->parameters.symDetail.sym);
+            }
             break;
+#endif
 #ifdef WOLFTPM_MLKEM
         case TPM_ALG_MLKEM: {
             int sz = FwMlkemPubKeySize(

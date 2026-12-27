@@ -12469,6 +12469,81 @@ static void test_fwtpm_create_symcipher_caller_key(void)
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("Create SYMCIPHER caller key:", 0);
 }
+
+/* Create of an AES SYMCIPHER key that the TPM generates, with the keyBits
+ * and mode given */
+static TPM_RC SendSymCipherCreate(FWTPM_CTX* ctx, UINT32 cc, UINT32 parentH,
+    UINT16 keyBits, UINT16 mode)
+{
+    int pos, pubStart, rspSize = 0;
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, cc);
+    PutU32BE(gCmd + pos, parentH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, 4); pos += 2; /* inSensitive */
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    pubStart = pos;
+    pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_SYMCIPHER); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_SHA256); pos += 2;
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|noDA|decrypt|
+     * sign */
+    PutU32BE(gCmd + pos, 0x00060472); pos += 4;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(gCmd + pos, TPM_ALG_AES); pos += 2;
+    PutU16BE(gCmd + pos, keyBits); pos += 2;
+    PutU16BE(gCmd + pos, mode); pos += 2;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* unique */
+    PutU16BE(gCmd + pubStart, (UINT16)(pos - pubStart - 2));
+    if (cc != TPM_CC_CreateLoaded) {
+        PutU16BE(gCmd + pos, 0); pos += 2; /* outsideInfo */
+        PutU32BE(gCmd + pos, 0); pos += 4; /* creationPCR */
+    }
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    if (GetRspRC(gRsp) == TPM_RC_SUCCESS && cc != TPM_CC_Create) {
+        FlushHandle(ctx, GetU32BE(gRsp + TPM2_HEADER_SIZE));
+        return TPM_RC_SUCCESS;
+    }
+    return GetRspRC(gRsp);
+}
+
+/* The keyBits of an AES SYMCIPHER key is 128, 192 or 256, and its mode is a
+ * block cipher mode or TPM_ALG_NULL (Part 2 Sec.11.1.7) */
+static void test_fwtpm_create_symcipher_parms(void)
+{
+    static const UINT32 cc[] = {
+        TPM_CC_Create, TPM_CC_CreateLoaded, TPM_CC_CreatePrimary
+    };
+    FWTPM_CTX ctx;
+    UINT32 parentH, h;
+    int i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    parentH = CreatePrimaryHelper(&ctx, FW_TEST_CREATE_ALG);
+    AssertIntNE(parentH, 0);
+
+    for (i = 0; i < (int)(sizeof(cc) / sizeof(cc[0])); i++) {
+        h = (cc[i] == TPM_CC_CreatePrimary) ? (TPM_HANDLE)TPM_RH_OWNER :
+            parentH;
+        AssertIntEQ(SendSymCipherCreate(&ctx, cc[i], h, 64, TPM_ALG_CFB),
+            TPM_RC_KEY_SIZE | TPM_RC_P | TPM_RC_2);
+        AssertIntEQ(SendSymCipherCreate(&ctx, cc[i], h, 136, TPM_ALG_CFB),
+            TPM_RC_KEY_SIZE | TPM_RC_P | TPM_RC_2);
+        AssertIntEQ(SendSymCipherCreate(&ctx, cc[i], h, 128, 0x1234),
+            TPM_RC_MODE | TPM_RC_P | TPM_RC_2);
+        AssertIntEQ(SendSymCipherCreate(&ctx, cc[i], h, 128, TPM_ALG_NULL),
+            TPM_RC_SUCCESS);
+        AssertIntEQ(SendSymCipherCreate(&ctx, cc[i], h, 256, TPM_ALG_CBC),
+            TPM_RC_SUCCESS);
+    }
+
+    FlushHandle(&ctx, parentH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Create SYMCIPHER keyBits and mode:", 0);
+}
 #endif /* !NO_AES */
 #endif /* HAVE_ECC || (!NO_RSA && WOLFSSL_KEY_GEN) */
 
@@ -48321,6 +48396,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_create_primary_data_derivation();
 #ifndef NO_AES
     test_fwtpm_create_symcipher_caller_key();
+    test_fwtpm_create_symcipher_parms();
 #endif
 #endif
 #ifdef WOLFTPM_V185
