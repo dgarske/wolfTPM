@@ -20530,8 +20530,8 @@ static void test_fwtpm_clear_no_sessions_returns_auth_missing(void)
     fwtpm_pass("Clear NO_SESSIONS (AUTH_MISSING):", 0);
 }
 
-/* A TPM_ST_SESSIONS command that supplies no auth entry for an @auth handle
- * must be rejected with TPM_RC_AUTH_MISSING (TPM 2.0 Part 1 Sec.19). */
+/* A TPM_ST_SESSIONS command with an empty authorization area must be
+ * rejected with TPM_RC_AUTHSIZE (TPM 2.0 Part 3 Sec.5.5). */
 static void test_fwtpm_sessions_empty_autharea_rejected(void)
 {
     FWTPM_CTX ctx;
@@ -20550,14 +20550,14 @@ static void test_fwtpm_sessions_empty_autharea_rejected(void)
     rspSize = 0;
     rc = FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
     AssertIntEQ(rc, TPM_RC_SUCCESS);
-    AssertIntEQ(GetRspRC(gRsp), TPM_RC_AUTH_MISSING);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_AUTHSIZE);
 
     FWTPM_Cleanup(&ctx);
-    fwtpm_pass("Clear SESSIONS empty auth area (AUTH_MISSING):", 0);
+    fwtpm_pass("Clear SESSIONS empty auth area (AUTHSIZE):", 0);
 }
 
 /* A trial session authorizes nothing, so naming one in a required auth slot
- * must be rejected with TPM_RC_AUTH_TYPE. */
+ * must be rejected with TPM_RC_ATTRIBUTES. */
 static void test_fwtpm_sessions_trial_in_auth_slot_rejected(void)
 {
     FWTPM_CTX ctx;
@@ -20582,10 +20582,10 @@ static void test_fwtpm_sessions_trial_in_auth_slot_rejected(void)
     PutU32BE(gCmd + 2, (UINT32)pos);
     rspSize = 0;
     FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
-    AssertIntEQ(GetRspRC(gRsp), TPM_RC_AUTH_TYPE);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_ATTRIBUTES | TPM_RC_S | TPM_RC_1);
 
     FWTPM_Cleanup(&ctx);
-    fwtpm_pass("Clear SESSIONS trial session (AUTH_TYPE):", 0);
+    fwtpm_pass("Clear SESSIONS trial session (ATTRIBUTES):", 0);
 }
 
 /* HierarchyChangeAuth(owner) authorized by sessH with an Empty Buffer HMAC,
@@ -20652,6 +20652,113 @@ static void test_fwtpm_session_kept_after_failed_command(void)
 
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("Session kept after a failed command:", 0);
+}
+
+/* Write one authorization entry with an Empty Buffer hmac. Returns its size. */
+static int PutAuthEntry(byte* buf, UINT32 sessH, int nonceSz, UINT8 attrs)
+{
+    int pos = 0;
+    PutU32BE(buf + pos, sessH); pos += 4;
+    PutU16BE(buf + pos, (UINT16)nonceSz); pos += 2;
+    memset(buf + pos, 0x5C, nonceSz); pos += nonceSz;
+    buf[pos++] = attrs;
+    PutU16BE(buf + pos, 0); pos += 2;
+    return pos;
+}
+
+/* HierarchyChangeAuth(owner) to an empty newAuth with a raw authorization
+ * area of areaSz octets. Returns the response code. */
+static TPM_RC SendOwnerChangeAuthArea(FWTPM_CTX* ctx, const byte* area,
+    int areaSz)
+{
+    int pos, rspSize = 0;
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_HierarchyChangeAuth);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    PutU32BE(gCmd + pos, (UINT32)areaSz); pos += 4;
+    memcpy(gCmd + pos, area, areaSz); pos += areaSz;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* newAuth */
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    return GetRspRC(gRsp);
+}
+
+/* GetRandom with a raw authorization area. Returns the response code. */
+static TPM_RC SendGetRandomArea(FWTPM_CTX* ctx, const byte* area, int areaSz)
+{
+    int pos, rspSize = 0;
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_GetRandom);
+    PutU32BE(gCmd + pos, (UINT32)areaSz); pos += 4;
+    if (areaSz > 0) {
+        memcpy(gCmd + pos, area, areaSz);
+        pos += areaSz;
+    }
+    PutU16BE(gCmd + pos, 16); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    return GetRspRC(gRsp);
+}
+
+/* Authorization area rules: a malformed area (Part 3 Sec.5.5), a session
+ * handle used twice (Part 1 Sec.16.6.3), a password session with a nonce
+ * (Part 1 Sec.17.4) and a trial session in any slot are rejected. */
+static void test_fwtpm_session_area_rules(void)
+{
+    FWTPM_CTX ctx;
+    byte area[64];
+    int sz;
+    UINT32 sessH;
+#ifndef FWTPM_NO_DA
+    int pos, rspSize = 0;
+#endif
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+#ifndef FWTPM_NO_DA
+    /* the last entry stops after its attributes and no parameters follow */
+    sz = PutAuthEntry(area, TPM_RS_PW, 0, 0);
+    sz += PutAuthEntry(area + sz, TPM_RS_PW, 0, 0) - 2;
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0,
+        TPM_CC_DictionaryAttackLockReset);
+    PutU32BE(gCmd + pos, TPM_RH_LOCKOUT); pos += 4;
+    PutU32BE(gCmd + pos, (UINT32)sz); pos += 4;
+    memcpy(gCmd + pos, area, sz); pos += sz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_AUTHSIZE);
+#endif
+
+    sz = PutAuthEntry(area, TPM_RS_PW, 0, 0);
+    AssertIntEQ(SendOwnerChangeAuthArea(&ctx, area, 6), TPM_RC_AUTHSIZE);
+    memset(area + sz, 0, 3);
+    AssertIntEQ(SendOwnerChangeAuthArea(&ctx, area, sz + 3), TPM_RC_AUTHSIZE);
+    PutU16BE(area + 4, 20); /* nonce runs past the area */
+    AssertIntEQ(SendOwnerChangeAuthArea(&ctx, area, sz), TPM_RC_AUTHSIZE);
+    AssertIntEQ(SendGetRandomArea(&ctx, area, 0), TPM_RC_AUTHSIZE);
+
+    sz = PutAuthEntry(area, TPM_RS_PW, 16, 0);
+    AssertIntEQ(SendOwnerChangeAuthArea(&ctx, area, sz),
+        TPM_RC_NONCE | TPM_RC_S | TPM_RC_1);
+
+    sessH = StartSessionHelper(&ctx, TPM_SE_HMAC);
+    AssertIntNE(sessH, 0);
+    sz = PutAuthEntry(area, sessH, 16, TPMA_SESSION_continueSession);
+    sz += PutAuthEntry(area + sz, sessH, 16,
+        TPMA_SESSION_continueSession | TPMA_SESSION_audit);
+    AssertIntEQ(SendOwnerChangeAuthArea(&ctx, area, sz),
+        TPM_RC_HANDLE | TPM_RC_S | TPM_RC_2);
+    FlushHandle(&ctx, sessH);
+
+    sessH = StartSessionHelper(&ctx, TPM_SE_TRIAL);
+    AssertIntNE(sessH, 0);
+    sz = PutAuthEntry(area, sessH, 16,
+        TPMA_SESSION_continueSession | TPMA_SESSION_encrypt);
+    AssertIntEQ(SendGetRandomArea(&ctx, area, sz),
+        TPM_RC_ATTRIBUTES | TPM_RC_S | TPM_RC_1);
+    FlushHandle(&ctx, sessH);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Session authorization area rules:", 0);
 }
 
 /* A command with two @auth handles that supplies only one auth entry must be
@@ -48967,6 +49074,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_sessions_empty_autharea_rejected();
     test_fwtpm_sessions_trial_in_auth_slot_rejected();
     test_fwtpm_session_kept_after_failed_command();
+    test_fwtpm_session_area_rules();
 #ifndef FWTPM_NO_HASH_CMDS
     test_fwtpm_sessions_short_authcount_rejected();
     test_fwtpm_event_sequence_update_counter();

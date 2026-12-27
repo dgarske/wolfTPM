@@ -26286,8 +26286,9 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
             authAreaSz = FwGetU32(&cmdPkt);
 
             /* cpBuffer starts after authorizationSize and the auth area,
-             * including when that area is empty. */
-            if (authAreaSz > (UINT32)(cmdSize - cmdPkt.pos)) {
+             * which holds at least one session (Part 3 Sec.5.5). */
+            if (authAreaSz < 9 ||
+                    authAreaSz > (UINT32)(cmdSize - cmdPkt.pos)) {
                 *rspSize = FwBuildErrorResponse(rspBuf, rspCap,
                     TPM_ST_NO_SESSIONS, TPM_RC_AUTHSIZE);
                 TPM2_ForceZero(cmdAuths, sizeof(cmdAuths));
@@ -26305,14 +26306,17 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                     UINT16 nonceSize, hmacSize;
                     UINT8 attribs;
                     byte nonceBuf[TPM_MAX_DIGEST_SIZE];
+                    int k;
                     /* Session number of a format-one response code */
                     TPM_RC rcSession = TPM_RC_S |
                         (TPM_RC)(TPM_RC_1 * (cmdAuthCnt + 1));
 
                     sessHandle = FwGetU32(&cmdPkt);
                     nonceSize = FwGetU16(&cmdPkt);
+                    /* the nonce, attributes and hmac size fit in the area */
                     if (nonceSize > sizeof(nonceBuf) ||
-                        cmdPkt.pos + nonceSize > authEnd) {
+                        cmdPkt.pos + nonceSize + 3 > authEnd) {
+                        rc = TPM_RC_AUTHSIZE;
                         break;
                     }
                     if (nonceSize > 0) {
@@ -26321,6 +26325,18 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                     attribs = FwGetU8(&cmdPkt);
                     hmacSize = FwGetU16(&cmdPkt);
                     if (cmdPkt.pos + hmacSize > authEnd) {
+                        rc = TPM_RC_AUTHSIZE;
+                        break;
+                    }
+                    /* An HMAC or policy session handle may appear only once
+                     * (Part 1 Sec.16.6.3) */
+                    for (k = 0; sessHandle != TPM_RS_PW && k < cmdAuthCnt;
+                            k++) {
+                        if (cmdAuths[k].handle == sessHandle) {
+                            rc = TPM_RC_HANDLE | rcSession;
+                        }
+                    }
+                    if (rc != 0) {
                         break;
                     }
 
@@ -26359,9 +26375,22 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                         rc |= rcSession;
                         break;
                     }
+                    /* nonceCaller of a password session is an Empty Buffer
+                     * (Part 1 Sec.17.4, Table 17) */
+                    if (sessHandle == TPM_RS_PW && nonceSize != 0) {
+                        rc = TPM_RC_NONCE | rcSession;
+                        break;
+                    }
 
                     if (sessHandle != TPM_RS_PW) {
                         FWTPM_Session* sess = FwFindSession(ctx, sessHandle);
+                        /* A trial session cannot authorize, audit, encrypt
+                         * or decrypt, so it is refused in any slot */
+                        if (sess != NULL &&
+                                sess->sessionType == TPM_SE_TRIAL) {
+                            rc = TPM_RC_ATTRIBUTES | rcSession;
+                            break;
+                        }
                         if (sess != NULL) {
                             cmdAuths[cmdAuthCnt].sess = sess;
 
@@ -26441,6 +26470,10 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
 
                     cmdAuthCnt++;
                 }
+                /* Octets left after the last session, or a fourth session */
+                if (rc == 0 && cmdPkt.pos != authEnd) {
+                    rc = TPM_RC_AUTHSIZE;
+                }
             }
         }
         else if (entry->authHandleCnt > 0) {
@@ -26469,24 +26502,11 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
         return TPM_RC_SUCCESS;
     }
 
-    /* A trial session builds a policy digest but authorizes nothing
-     * (TPM 2.0 Part 1 Sec.19.3), so it cannot fill a required auth slot. */
-    for (pj = 0; pj < cmdAuthCnt && pj < (int)entry->authHandleCnt; pj++) {
-        if (cmdAuths[pj].sess != NULL &&
-            cmdAuths[pj].sess->sessionType == TPM_SE_TRIAL) {
-            *rspSize = FwBuildErrorResponse(rspBuf, rspCap,
-                TPM_ST_NO_SESSIONS, TPM_RC_AUTH_TYPE);
-            TPM2_ForceZero(cmdAuths, sizeof(cmdAuths));
-            return TPM_RC_SUCCESS;
-        }
-    }
-
     /* Policy digest validation: for policy sessions authorizing access to
      * entities with an authPolicy, verify session policyDigest matches.
      * Per TPM 2.0 spec Part 1, Section 19.7.1: "A policy session can only
      * authorize access if the session's policyDigest matches the entity's
-     * authPolicy at the time the command is executed."
-     * Skip for trial sessions (TPM_SE_TRIAL) which compute but don't enforce. */
+     * authPolicy at the time the command is executed." */
     for (pj = 0; pj < cmdAuthCnt && pj < (int)entry->authHandleCnt; pj++) {
         if (cmdAuths[pj].sess != NULL &&
             cmdAuths[pj].sess->sessionType == TPM_SE_POLICY) {
@@ -27540,8 +27560,7 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                 if (sess != NULL &&
                         (cmdAuths[j].attributes &
                             TPMA_SESSION_continueSession) &&
-                        (sess->sessionType == TPM_SE_POLICY ||
-                            sess->sessionType == TPM_SE_TRIAL)) {
+                        sess->sessionType == TPM_SE_POLICY) {
                 #ifndef FWTPM_NO_POLICY
                     if (j < entry->authHandleCnt) {
                         FwResetPolicyData(sess);
