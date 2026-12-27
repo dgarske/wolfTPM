@@ -23336,6 +23336,12 @@ static TPM_RC FwCmd_SignSequenceStart(FWTPM_CTX* ctx, TPM2_Packet* cmd,
                  obj->pub.type != TPM_ALG_KEYEDHASH) {
             rc = TPM_RC_KEY;
         }
+        /* SignSequenceComplete takes no ticket, so a restricted HMAC key
+         * cannot be supported (Part 3 Sec.17.5.1) */
+        else if (obj->pub.type == TPM_ALG_KEYEDHASH &&
+                 (obj->pub.objectAttributes & TPMA_OBJECT_restricted)) {
+            rc = TPM_RC_KEY | TPM_RC_H | TPM_RC_1;
+        }
     }
 
     /* Skip auth area when the client used ST_SESSIONS. SignSequenceStart

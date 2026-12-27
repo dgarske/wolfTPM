@@ -47593,6 +47593,54 @@ static void test_fwtpm_sign_ticket_scheme_hash(void)
 #endif /* WOLFSSL_SHA384 && !FWTPM_NO_HASH_CMDS */
 #endif /* HAVE_ECC */
 
+#ifdef WOLFTPM_MLDSA_SIGN
+/* SignSequenceComplete takes no ticket, so SignSequenceStart refuses a
+ * restricted HMAC key (Part 3 Sec.17.5.1) */
+static void test_fwtpm_signseqstart_restricted_hmac(void)
+{
+    FWTPM_CTX ctx;
+    byte p[64];
+    UINT32 h = TPM_RH_OWNER;
+    UINT32 keyH;
+    int pos, pubStart;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+    pos = 0;
+    PutU16BE(p + pos, 4); pos += 2; /* inSensitive */
+    PutU16BE(p + pos, 0); pos += 2;
+    PutU16BE(p + pos, 0); pos += 2;
+    pubStart = pos;
+    pos += 2;
+    PutU16BE(p + pos, TPM_ALG_KEYEDHASH); pos += 2;
+    PutU16BE(p + pos, TPM_ALG_SHA256); pos += 2;
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|restricted|
+     * sign */
+    PutU32BE(p + pos, 0x00050072); pos += 4;
+    PutU16BE(p + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(p + pos, TPM_ALG_HMAC); pos += 2;
+    PutU16BE(p + pos, TPM_ALG_SHA256); pos += 2;
+    PutU16BE(p + pos, 0); pos += 2; /* unique */
+    PutU16BE(p + pubStart, (UINT16)(pos - pubStart - 2));
+    PutU16BE(p + pos, 0); pos += 2; /* outsideInfo */
+    PutU32BE(p + pos, 0); pos += 4; /* creationPCR */
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_CreatePrimary, &h, 1, 1, NULL,
+        0, p, pos), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    pos = 0;
+    PutU16BE(p + pos, 0); pos += 2; /* auth */
+    PutU16BE(p + pos, 0); pos += 2; /* context */
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_SignSequenceStart, &keyH, 1, 0,
+        NULL, 0, p, pos), TPM_RC_KEY | TPM_RC_H | TPM_RC_1);
+
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("SignSequenceStart restricted HMAC key:", 0);
+}
+#endif /* WOLFTPM_MLDSA_SIGN */
+
 /* The KDF of a keyedHash XOR scheme is a TPMI_ALG_KDF. */
 static void test_fwtpm_xor_scheme_kdf(void)
 {
@@ -48423,6 +48471,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #endif /* WOLFTPM_MLKEM_DECAP */
 #ifdef WOLFTPM_MLDSA_SIGN
     test_fwtpm_signseqstart_neg();
+    test_fwtpm_signseqstart_restricted_hmac();
 #endif /* WOLFTPM_MLDSA_SIGN */
 #ifdef WOLFTPM_MLDSA_VERIFY
     test_fwtpm_verifyseqstart_neg();
