@@ -44894,7 +44894,8 @@ static void test_fwtpm_create_hash_failure(void)
 #endif
 
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(WOLFTPM_SMALL_STACK) && \
-    !defined(FWTPM_NO_POLICY) && !defined(FWTPM_NO_CONTEXT)
+    !defined(FWTPM_NO_POLICY) && !defined(FWTPM_NO_CONTEXT) && \
+    !defined(FWTPM_NO_ATTESTATION)
 /* Send the cmdSz octets in gCmd once for each of their allocations, with
  * that allocation failing: the command fails, with TPM_RC_MEMORY for the
  * first memAllocs of them, which are the ones of the handler itself, and it
@@ -48852,7 +48853,8 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #endif
 #endif
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(WOLFTPM_SMALL_STACK) && \
-    !defined(FWTPM_NO_POLICY) && !defined(FWTPM_NO_CONTEXT)
+    !defined(FWTPM_NO_POLICY) && !defined(FWTPM_NO_CONTEXT) && \
+    !defined(FWTPM_NO_ATTESTATION)
     test_fwtpm_handler_alloc_failure();
 #endif
 #endif
