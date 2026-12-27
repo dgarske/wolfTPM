@@ -24395,6 +24395,79 @@ static void test_fwtpm_duplicate_storage_parent(void)
     fwtpm_pass("Duplicate storage parent:", 0);
 }
 
+/* Rewrap gDup, named name, from oldH to newH with the inSymSeed of seedSz
+ * octets from gDup */
+static TPM_RC SendRewrapDup(FWTPM_CTX* ctx, UINT32 oldH, UINT32 newH,
+    const byte* name, UINT16 nameSz, UINT16 seedSz)
+{
+    int pos, rspSize = 0;
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_Rewrap);
+    PutU32BE(gCmd + pos, oldH); pos += 4;
+    PutU32BE(gCmd + pos, newH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, gDup.dupSz); pos += 2;
+    memcpy(gCmd + pos, gDup.dup, gDup.dupSz); pos += gDup.dupSz;
+    PutU16BE(gCmd + pos, nameSz); pos += 2;
+    memcpy(gCmd + pos, name, nameSz); pos += nameSz;
+    PutU16BE(gCmd + pos, seedSz); pos += 2;
+    memcpy(gCmd + pos, gDup.seed, seedSz); pos += seedSz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    return GetRspRC(gRsp);
+}
+
+/* Both parents of Rewrap are storage keys, and the old parent is
+ * TPM_RH_NULL exactly when inSymSeed is empty (Part 3 Sec.13.2.1) */
+static void test_fwtpm_rewrap_storage_parent(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 storeH, signH, objH;
+    byte name[sizeof(TPM2B_NAME)];
+    UINT16 nameSz;
+    int cmdSz, rspSize = 0;
+#ifdef HAVE_ECC
+    TPM_ALG_ID parentAlg = TPM_ALG_ECC;
+#else
+    TPM_ALG_ID parentAlg = TPM_ALG_RSA;
+#endif
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    storeH = CreatePrimaryHelper(&ctx, parentAlg);
+    AssertIntNE(storeH, 0);
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|noDA|sign */
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, parentAlg, 0x00040472);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    signH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    objH = DupCreateObject(&ctx, TPM_ALG_KEYEDHASH, DUP_ATTR_HMAC, &gDup);
+    nameSz = TransientObj(&ctx, objH)->name.size;
+    AssertIntGT(nameSz, 0);
+    memcpy(name, TransientObj(&ctx, objH)->name.name, nameSz);
+    AssertIntEQ(DupSend(&ctx, objH, storeH, gDupInnerKey, 16, TPM_ALG_AES,
+        128, &gDup), TPM_RC_SUCCESS);
+    FlushHandle(&ctx, objH);
+    AssertIntGT(gDup.seedSz, 0);
+
+    AssertIntEQ(SendRewrapDup(&ctx, storeH, signH, name, nameSz,
+        gDup.seedSz), TPM_RC_TYPE | TPM_RC_H | TPM_RC_2);
+    AssertIntEQ(SendRewrapDup(&ctx, signH, storeH, name, nameSz,
+        gDup.seedSz), TPM_RC_TYPE | TPM_RC_H | TPM_RC_1);
+    AssertIntEQ(SendRewrapDup(&ctx, storeH, storeH, name, nameSz, 0),
+        TPM_RC_HANDLE | TPM_RC_H | TPM_RC_1);
+    AssertIntEQ(SendRewrapDup(&ctx, TPM_RH_NULL, storeH, name, nameSz,
+        gDup.seedSz), TPM_RC_HANDLE | TPM_RC_H | TPM_RC_1);
+    AssertIntEQ(SendRewrapDup(&ctx, storeH, storeH, name, nameSz,
+        gDup.seedSz), TPM_RC_SUCCESS);
+
+    FlushHandle(&ctx, signH);
+    FlushHandle(&ctx, storeH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Rewrap storage parents:", 0);
+}
+
 /* The size and attribute rules of Part 3 Sec.13.1 and Sec.13.3 for the
  * inner wrap key, and the integrity checks of both wraps. */
 static void test_fwtpm_duplicate_import_rejections(void)
@@ -49121,6 +49194,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_create_primary_seed_value();
     test_fwtpm_duplicate_rewrap_import();
     test_fwtpm_duplicate_storage_parent();
+    test_fwtpm_rewrap_storage_parent();
     test_fwtpm_duplicate_import_rejections();
     test_fwtpm_import_known_duplicate();
     test_fwtpm_import_empty_keyedhash_auth();

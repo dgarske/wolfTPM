@@ -11684,11 +11684,17 @@ static TPM_RC FwCmd_Rewrap(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         rc = FwCmdEnd(cmd);
     }
 
-    /* Look up oldParent (TPM_RH_NULL means no outer protection) */
+    /* Look up oldParent (TPM_RH_NULL means no outer protection, and so no
+     * inSymSeed) */
+    if (rc == 0 && (symSeedSz == 0) != (oldParentH == TPM_RH_NULL)) {
+        rc = TPM_RC_HANDLE | TPM_RC_H | TPM_RC_1;
+    }
     if (rc == 0 && oldParentH != TPM_RH_NULL) {
         oldParent = FwFindObject(ctx, oldParentH);
         if (oldParent == NULL)
             rc = (TPM_RC_HANDLE | TPM_RC_1);
+        else if (!FwObjectIsStorage(oldParent))
+            rc = TPM_RC_TYPE | TPM_RC_H | TPM_RC_1;
     }
 
     /* Look up newParent. Rewrap must re-encrypt under a storage key; a
@@ -11702,9 +11708,8 @@ static TPM_RC FwCmd_Rewrap(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             if (newParent == NULL) {
                 rc = (TPM_RC_HANDLE | TPM_RC_2);
             }
-            else if (!(newParent->pub.objectAttributes & TPMA_OBJECT_restricted)
-                  || !(newParent->pub.objectAttributes & TPMA_OBJECT_decrypt)) {
-                rc = TPM_RC_ATTRIBUTES;
+            else if (!FwObjectIsStorage(newParent)) {
+                rc = TPM_RC_TYPE | TPM_RC_H | TPM_RC_2;
             }
         }
     }
