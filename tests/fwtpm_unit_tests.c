@@ -20761,6 +20761,32 @@ static void test_fwtpm_session_area_rules(void)
     fwtpm_pass("Session authorization area rules:", 0);
 }
 
+/* Trailing zeros are removed from an authValue before it is used (Part 1
+ * Sec.17.6.4.3), so an all-zero ownerAuth leaves an unbound, unsalted
+ * session with an empty HMAC key that accepts an Empty Buffer HMAC. */
+static void test_fwtpm_session_auth_trailing_zeros(void)
+{
+    FWTPM_CTX ctx;
+    int pos, rspSize;
+    UINT32 sessH;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    ctx.ownerAuth.size = 4;
+    memset(ctx.ownerAuth.buffer, 0, ctx.ownerAuth.size);
+    sessH = StartSessionHelper(&ctx, TPM_SE_HMAC);
+    AssertIntNE(sessH, 0);
+
+    pos = BuildOwnerChangeAuthSessCmd(sessH, 0, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.ownerAuth.size, 0);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Session auth trailing zeros removed:", 0);
+}
+
 /* A command with two @auth handles that supplies only one auth entry must be
  * rejected with TPM_RC_AUTH_MISSING. */
 #ifndef FWTPM_NO_HASH_CMDS
@@ -49075,6 +49101,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_sessions_trial_in_auth_slot_rejected();
     test_fwtpm_session_kept_after_failed_command();
     test_fwtpm_session_area_rules();
+    test_fwtpm_session_auth_trailing_zeros();
 #ifndef FWTPM_NO_HASH_CMDS
     test_fwtpm_sessions_short_authcount_rejected();
     test_fwtpm_event_sequence_update_counter();

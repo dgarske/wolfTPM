@@ -1138,6 +1138,13 @@ static void FwLookupEntityAuth(FWTPM_CTX* ctx, TPM_HANDLE handle,
 #endif
         }
     }
+
+    /* Trailing zeros are removed before an authValue is used
+     * (Part 1 Sec.17.6.4.3) */
+    while (*authVal != NULL && *authValSz > 0 &&
+            (*authVal)[*authValSz - 1] == 0) {
+        (*authValSz)--;
+    }
 }
 
 /* Constant-time password vs authValue comparison.
