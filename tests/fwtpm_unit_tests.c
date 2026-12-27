@@ -22686,6 +22686,53 @@ static void test_fwtpm_rsa_credential_oaep_label(void)
 }
 #endif /* !NO_RSA && WOLFSSL_KEY_GEN && !FWTPM_NO_CREDENTIAL */
 
+#if !defined(FWTPM_NO_CREDENTIAL) && (defined(HAVE_ECC) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_KEY_GEN)))
+/* The credential is no larger than the nameAlg digest of the key */
+static void test_fwtpm_make_credential_size(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 keyH;
+    TPM_RC expect;
+    int pos, cmdSz, rspSize = 0, credSz;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+#ifdef HAVE_ECC
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, TPM_ALG_ECC, 0x00030472);
+#else
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, TPM_ALG_RSA, 0x00030472);
+#endif
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    for (credSz = 33; credSz >= 32; credSz--) {
+        pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0,
+            TPM_CC_MakeCredential);
+        PutU32BE(gCmd + pos, keyH); pos += 4;
+        PutU16BE(gCmd + pos, (UINT16)credSz); pos += 2;
+        memset(gCmd + pos, 0xC7, credSz); pos += credSz;
+        PutU16BE(gCmd + pos, 2 + 32); pos += 2;
+        PutU16BE(gCmd + pos, TPM_ALG_SHA256); pos += 2;
+        memset(gCmd + pos, 0x5A, 32); pos += 32;
+        PutU32BE(gCmd + 2, (UINT32)pos);
+        rspSize = 0;
+        FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+        expect = TPM_RC_SUCCESS;
+        if (credSz == 33) {
+            expect = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
+        }
+        AssertIntEQ(GetRspRC(gRsp), expect);
+    }
+
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("MakeCredential credential size:", 0);
+}
+#endif /* !FWTPM_NO_CREDENTIAL && (HAVE_ECC || (!NO_RSA && WOLFSSL_KEY_GEN)) */
+
 /* Wrap a private blob for an HMAC-SHA256 key under parentH as FwWrapPrivate
  * does, with the seedValue when seed is not NULL and in the layout that
  * predates it otherwise, and Load it. The object handle is returned. */
@@ -48585,6 +48632,10 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #if !defined(NO_RSA) && defined(WOLFSSL_KEY_GEN) && \
     !defined(FWTPM_NO_CREDENTIAL)
     test_fwtpm_rsa_credential_oaep_label();
+#endif
+#if !defined(FWTPM_NO_CREDENTIAL) && (defined(HAVE_ECC) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_KEY_GEN)))
+    test_fwtpm_make_credential_size();
 #endif
 #ifndef FWTPM_NO_KEY_MIGRATION
     test_fwtpm_rewrap_null_newparent_rejected();

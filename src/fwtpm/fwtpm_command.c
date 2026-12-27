@@ -22044,6 +22044,10 @@ static TPM_RC FwCmd_MakeCredential(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         if (credential.size > sizeof(credential.buffer)) {
             rc = TPM_RC_SIZE;
         }
+        /* no larger than the nameAlg digest of the key */
+        else if (credential.size > (UINT16)hmacKeySz) {
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
+        }
     }
     if (rc == 0) {
         if (cmd->pos + credential.size > cmdSize) {
