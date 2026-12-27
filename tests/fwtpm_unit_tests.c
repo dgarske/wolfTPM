@@ -22113,10 +22113,11 @@ static void test_fwtpm_loadexternal_symcipher_bad_keysize_rejected(void)
     fwtpm_pass("LoadExternal SYMCIPHER bad keySz (SIZE):", 0);
 }
 
-/* LoadExternal of an AES-128 CFB key (userWithAuth | sign | decrypt) with
- * its seedValue and unique */
-static TPM_RC SendLoadExternalAesKey(FWTPM_CTX* ctx, const byte* seed,
-    UINT16 seedSz, const byte* key, const byte* unique, UINT32* handle)
+/* LoadExternal of a 128-bit AES CFB key (userWithAuth | sign | decrypt) with
+ * its seedValue and unique, and keyBits in its public area */
+static TPM_RC SendLoadExternalAesKeyBits(FWTPM_CTX* ctx, UINT16 keyBits,
+    const byte* seed, UINT16 seedSz, const byte* key, const byte* unique,
+    UINT32* handle)
 {
     int pos, privStart, pubStart, rspSize = 0;
 
@@ -22137,7 +22138,7 @@ static TPM_RC SendLoadExternalAesKey(FWTPM_CTX* ctx, const byte* seed,
     PutU32BE(gCmd + pos, 0x00060040); pos += 4;
     PutU16BE(gCmd + pos, 0); pos += 2; /* authPolicy */
     PutU16BE(gCmd + pos, TPM_ALG_AES); pos += 2;
-    PutU16BE(gCmd + pos, 128); pos += 2;
+    PutU16BE(gCmd + pos, keyBits); pos += 2;
     PutU16BE(gCmd + pos, TPM_ALG_CFB); pos += 2;
     PutU16BE(gCmd + pos, WC_SHA256_DIGEST_SIZE); pos += 2;
     memcpy(gCmd + pos, unique, WC_SHA256_DIGEST_SIZE);
@@ -22150,6 +22151,13 @@ static TPM_RC SendLoadExternalAesKey(FWTPM_CTX* ctx, const byte* seed,
         *handle = GetU32BE(gRsp + TPM2_HEADER_SIZE);
     }
     return GetRspRC(gRsp);
+}
+
+static TPM_RC SendLoadExternalAesKey(FWTPM_CTX* ctx, const byte* seed,
+    UINT16 seedSz, const byte* key, const byte* unique, UINT32* handle)
+{
+    return SendLoadExternalAesKeyBits(ctx, 128, seed, seedSz, key, unique,
+        handle);
 }
 
 /* An external SYMCIPHER key loads when its seedValue has the nameAlg digest
@@ -22199,8 +22207,13 @@ static void test_fwtpm_loadexternal_symcipher_unique(void)
         0);
     AssertIntEQ(obj->privKeySize, (int)sizeof(key));
     AssertIntEQ(memcmp(obj->privKey, key, sizeof(key)), 0);
-
     FlushHandle(&ctx, keyH);
+
+    /* a key that is not of the keyBits of the public area */
+    AssertIntEQ(SendLoadExternalAesKeyBits(&ctx, 256, seed,
+        WC_SHA256_DIGEST_SIZE, key, unique, &keyH),
+        TPM_RC_KEY_SIZE | TPM_RC_P | TPM_RC_1);
+
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("LoadExternal SYMCIPHER unique:", 0);
 }

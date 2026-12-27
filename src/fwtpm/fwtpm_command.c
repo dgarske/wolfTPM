@@ -10328,6 +10328,11 @@ static TPM_RC FwCmd_LoadExternal(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         if (qSz != 16 && qSz != 24 && qSz != 32) {
             rc = TPM_RC_SIZE;
         }
+        /* Part 3 Sec.12.3.1: the key is of the size in the public area */
+        else if ((int)qSz * 8 != (int)inPublic->publicArea.parameters.
+                symDetail.sym.keyBits.sym) {
+            rc = TPM_RC_KEY_SIZE | TPM_RC_P | TPM_RC_1;
+        }
         if (rc == 0) {
             rc = FwCheckExternalSymUnique(&inPublic->publicArea,
                 cmd->buf + seedPos, seedSz, qBuf, qSz);
