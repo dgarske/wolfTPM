@@ -715,7 +715,9 @@ static TPM_RC FwValidatePcrSelection(TPM2_Packet* cmd, int cmdSize)
 
         hashAlg = FwGetU16(&check);
         sizeofSelect = FwGetU8(&check);
-        (void)hashAlg;
+        if (FwGetWcHashType(hashAlg) == WC_HASH_TYPE_NONE) {
+            return TPM_RC_HASH;
+        }
 
         if (sizeofSelect < PCR_SELECT_MIN ||
                 sizeofSelect > PCR_SELECT_MAX) {
@@ -4842,7 +4844,7 @@ static TPM_RC FwCmd_PCR_Allocate(FWTPM_CTX* ctx, TPM2_Packet* cmd,
                     XMEMSET(excluded[bank], 0, sizeof(excluded[bank]));
                 }
             }
-            /* Unsupported hash algorithms are silently ignored per spec */
+            /* A known hash with no fwTPM bank is ignored */
         }
     }
     if (rc == 0) {

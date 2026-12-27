@@ -2741,6 +2741,16 @@ static void test_fwtpm_pcr_allocate(void)
     AssertIntEQ(rc, TPM_RC_SUCCESS);
     AssertIntEQ(GetRspRC(gRsp), TPM_RC_SIZE | TPM_RC_P | TPM_RC_1);
 
+    /* TPMS_PCR_SELECTION.hash is a TPMI_ALG_HASH */
+    algs[0] = 0x7777;
+    cmdSz = BuildPcrAllocateCmd(gCmd, TPM_RH_PLATFORM, algs, 1, 1);
+    rspSize = 0;
+    rc = FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(rc, TPM_RC_SUCCESS);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_HASH | TPM_RC_P | TPM_RC_1);
+    AssertIntEQ(ctx.pcrAllocPending, 0);
+    algs[0] = TPM_ALG_SHA256;
+
     /* Both banks selected. Per spec 22.5 the change is staged, so the live
      * allocation must not move until the next Startup(CLEAR). */
     cmdSz = BuildPcrAllocateCmd(gCmd, TPM_RH_PLATFORM, algs, 2, 1);
@@ -2784,7 +2794,8 @@ static void test_fwtpm_pcr_allocate(void)
 
     /* Same trap: an unimplemented bank must not store "no banks". With no
      * implemented bank listed the allocation is kept as it is. */
-    algs[0] = (UINT16)0x7FFF;
+#ifdef WOLFSSL_SHA512
+    algs[0] = TPM_ALG_SHA512;
     cmdSz = BuildPcrAllocateCmd(gCmd, TPM_RH_PLATFORM, algs, 1, 1);
     rspSize = 0;
     rc = FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
@@ -2792,6 +2803,7 @@ static void test_fwtpm_pcr_allocate(void)
     AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
     AssertIntEQ(gRsp[TPM2_HEADER_SIZE + 4], 1);
     AssertIntEQ(fwtpm_bank_allocated(&ctx, TPM_ALG_SHA256), 1);
+#endif
     cmdSz = BuildPcrAllocateCmd(gCmd, TPM_RH_PLATFORM, algs, 0, 1);
     rspSize = 0;
     rc = FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
