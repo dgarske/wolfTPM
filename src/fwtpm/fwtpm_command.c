@@ -4769,6 +4769,9 @@ static TPM_RC FwCmd_PCR_Allocate(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     UINT32 c;
     UINT8 newBanks = 0;
     byte excluded[FWTPM_PCR_BANKS][PCR_SELECT_MAX];
+    byte oldExcludedPending[FWTPM_PCR_BANKS][PCR_SELECT_MAX];
+    UINT8 oldAllocPending;
+    UINT8 oldBanksPending;
     int paramSzPos;
     int anySelected = 0;
     int b, i;
@@ -4871,11 +4874,19 @@ static TPM_RC FwCmd_PCR_Allocate(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             return rc;
         }
 
+        oldAllocPending = ctx->pcrAllocPending;
+        oldBanksPending = ctx->pcrAllocatedBanksPending;
+        XMEMCPY(oldExcludedPending, ctx->pcrExcludedPending,
+            sizeof(oldExcludedPending));
         XMEMCPY(ctx->pcrExcludedPending, excluded, sizeof(excluded));
         ctx->pcrAllocatedBanksPending = newBanks;
         ctx->pcrAllocPending = 1;
         rc = FWTPM_NV_Save(ctx);
         if (rc != TPM_RC_SUCCESS) {
+            ctx->pcrAllocPending = oldAllocPending;
+            ctx->pcrAllocatedBanksPending = oldBanksPending;
+            XMEMCPY(ctx->pcrExcludedPending, oldExcludedPending,
+                sizeof(oldExcludedPending));
             return rc;
         }
 

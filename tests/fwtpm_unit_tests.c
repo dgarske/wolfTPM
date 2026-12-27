@@ -19508,6 +19508,51 @@ static void test_fwtpm_clear_control_nv_failure(void)
     fwtpm_pass("ClearControl NV failure rollback:", 0);
 }
 
+/* A PCR_Allocate that fails to persist must not stage the new allocation
+ * for the next Startup. */
+static void test_fwtpm_pcr_allocate_nv_failure(void)
+{
+    FWTPM_CTX ctx;
+    FWTPM_NV_HAL oldHal, failHal;
+    UINT16 algs[1];
+    UINT8 banks, banksPending;
+    byte excludedPending[FWTPM_PCR_BANKS][PCR_SELECT_MAX];
+    int cmdSz, rspSize = 0;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    banks = ctx.pcrAllocatedBanks;
+
+    /* An earlier PCR_Allocate is staged for the next Startup */
+    algs[0] = TPM_ALG_SHA256;
+    cmdSz = BuildPcrAllocateCmd(gCmd, TPM_RH_PLATFORM, algs, 1, 1);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.pcrAllocPending, 1);
+    banksPending = ctx.pcrAllocatedBanksPending;
+    XMEMCPY(excludedPending, ctx.pcrExcludedPending, sizeof(excludedPending));
+
+    oldHal = ctx.nvHal;
+    failHal = oldHal;
+    failHal.write = fail_nv_write;
+    AssertIntEQ(FWTPM_NV_SetHAL(&ctx, &failHal), TPM_RC_SUCCESS);
+
+    /* A different selection: PCRs 0-7 left out of the SHA-256 bank */
+    cmdSz = BuildPcrAllocateCmd(gCmd, TPM_RH_PLATFORM, algs, 1, 1);
+    gCmd[TPM2_HEADER_SIZE + 4 + 13 + 4 + 3] = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_FAILURE);
+    AssertIntEQ(ctx.pcrAllocPending, 1);
+    AssertIntEQ(ctx.pcrAllocatedBanksPending, banksPending);
+    AssertIntEQ(XMEMCMP(ctx.pcrExcludedPending, excludedPending,
+        sizeof(excludedPending)), 0);
+    AssertIntEQ(ctx.pcrAllocatedBanks, banks);
+
+    AssertIntEQ(FWTPM_NV_SetHAL(&ctx, &oldHal), TPM_RC_SUCCESS);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("PCR_Allocate NV failure rollback:", 0);
+}
+
 /* A TPMI_YES_NO other than 0 or 1 is TPM_RC_VALUE; lockout authorization
  * must not be able to disable Clear by sending 2. */
 static void test_fwtpm_yes_no_range(void)
@@ -49145,6 +49190,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_nv_setbits_truncated();
     test_fwtpm_nv_define_type_sizes();
     test_fwtpm_clear_control_nv_failure();
+    test_fwtpm_pcr_allocate_nv_failure();
     test_fwtpm_yes_no_range();
     test_fwtpm_clear_disabled();
     test_fwtpm_nv_owner_access_platform_index();
