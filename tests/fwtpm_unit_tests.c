@@ -36575,6 +36575,74 @@ static int fwtpm_test_cycle(FWTPM_CTX* ctx, UINT16 shutdownType,
     if (rc != 0) return rc;
     return (int)GetRspRC(gRsp);
 }
+
+/* Part 3 Section 9.3: TPM Reset clears TPMA_NV_WRITTEN of an ORDERLY index
+ * that is not a counter, and TPM Restart keeps it. */
+static void test_fwtpm_nv_orderly_reset(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 idx[2] = {0x01500090, 0x01500091};
+    UINT32 attrs = TPMA_NV_OWNERREAD | TPMA_NV_OWNERWRITE | TPMA_NV_NO_DA |
+        TPMA_NV_ORDERLY;
+    byte data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int i, j, cmdSz, rspSize, checked;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    for (i = 0; i < 2; i++) {
+        cmdSz = BuildNvDefineCmd(gCmd, idx[i], 8,
+            attrs | (i == 1 ? TPMA_NV_WRITEDEFINE : 0));
+        rspSize = 0;
+        FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+        AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+        AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Write, idx[i], data, 8, 0),
+            TPM_RC_SUCCESS);
+    }
+    AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_WriteLock, idx[1]),
+        TPM_RC_SUCCESS);
+
+    AssertIntEQ(fwtpm_test_cycle(&ctx, TPM_SU_STATE, TPM_SU_CLEAR),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Read, idx[0], NULL, 8, 0),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Write, idx[1], data, 8, 0),
+        TPM_RC_NV_LOCKED);
+
+    AssertIntEQ(fwtpm_test_cycle(&ctx, TPM_SU_CLEAR, TPM_SU_CLEAR),
+        TPM_RC_SUCCESS);
+    for (i = 0; i < 2; i++) {
+        AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Read, idx[i], NULL, 8, 0),
+            TPM_RC_NV_UNINITIALIZED);
+    }
+    AssertIntEQ(SendNvOwnerCmd(&ctx, TPM_CC_NV_Write, idx[1], data, 8, 0),
+        TPM_RC_SUCCESS);
+
+    /* Reload without a shutdown: Startup journaled the cleared index */
+    wc_FreeRng(&ctx.rng);
+    wolfCrypt_Cleanup();
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(FWTPM_Init(&ctx), TPM_RC_SUCCESS);
+    checked = 0;
+    for (j = 0; j < FWTPM_MAX_NV_INDICES; j++) {
+        FWTPM_NvIndex* nv = &ctx.nvIndices[j];
+        if (nv->inUse && nv->nvPublic.nvIndex == idx[0]) {
+            AssertIntEQ(nv->written, 0);
+            AssertIntEQ(nv->nvPublic.attributes & TPMA_NV_WRITTEN, 0);
+            checked++;
+        }
+    }
+    AssertIntEQ(checked, 1);
+    FWTPM_Cleanup(&ctx);
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    for (i = 0; i < 2; i++) {
+        AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_UndefineSpace, idx[i]),
+            TPM_RC_SUCCESS);
+    }
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("NV ORDERLY WRITTEN cleared by TPM Reset:", 0);
+}
 #endif /* !FWTPM_NO_NV */
 
 #ifndef FWTPM_NO_READONLY
@@ -39679,6 +39747,53 @@ static void test_fwtpm_pcr_update_counter_reset(void)
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("PCR update counter cleared by TPM Reset:", 0);
 }
+
+#ifndef FWTPM_NO_NV
+static FWTPM_NV_HAL gCountHalNext;
+static int gCountHalWrites;
+
+static int count_nv_write(void* ctx, word32 offset, const byte* buf,
+    word32 size)
+{
+    gCountHalWrites++;
+    return gCountHalNext.write(ctx, offset, buf, size);
+}
+
+/* TPM Reset leaves an unwritten ORDERLY index alone: clearing it again
+ * would only cost a journal append on every boot. */
+static void test_fwtpm_nv_orderly_reset_unwritten(void)
+{
+    FWTPM_CTX ctx;
+    FWTPM_NV_HAL countHal;
+    const UINT32 idx = 0x01500092;
+    int cmdSz, rspSize = 0, without;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    gCountHalNext = ctx.nvHal;
+    countHal = ctx.nvHal;
+    countHal.write = count_nv_write;
+    AssertIntEQ(FWTPM_NV_SetHAL(&ctx, &countHal), TPM_RC_SUCCESS);
+
+    gCountHalWrites = 0;
+    AssertIntEQ(fwtpm_test_power_cycle(&ctx, TPM_SU_CLEAR), TPM_RC_SUCCESS);
+    without = gCountHalWrites;
+
+    cmdSz = BuildNvDefineCmd(gCmd, idx, 8, TPMA_NV_OWNERWRITE |
+        TPMA_NV_OWNERREAD | TPMA_NV_ORDERLY);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    gCountHalWrites = 0;
+    AssertIntEQ(fwtpm_test_power_cycle(&ctx, TPM_SU_CLEAR), TPM_RC_SUCCESS);
+    AssertIntEQ(gCountHalWrites, without);
+
+    AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_UndefineSpace, idx),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(FWTPM_NV_SetHAL(&ctx, &gCountHalNext), TPM_RC_SUCCESS);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("TPM Reset skips an unwritten ORDERLY index:", 0);
+}
+#endif /* !FWTPM_NO_NV */
 
 #if defined(WOLFTPM_FWTPM_NV_APPEND_ONLY) && !defined(FWTPM_NO_NV)
 static TPM_RC SendStartupType(FWTPM_CTX* ctx, UINT16 startupType)
@@ -48784,6 +48899,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_gettestresult_needs_test_then_success();
     test_fwtpm_pcr_auth_startup_clear();
     test_fwtpm_pcr_update_counter_reset();
+#ifndef FWTPM_NO_NV
+    test_fwtpm_nv_orderly_reset_unwritten();
+#endif
     test_fwtpm_shutdown_state_after_pcr_allocate();
     test_fwtpm_nv_null_primary_at_capacity();
     test_fwtpm_nv_append_shutdown();
@@ -49024,6 +49142,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #endif
 #endif
     test_fwtpm_nv_stclear_startup();
+    test_fwtpm_nv_orderly_reset();
 #endif /* !FWTPM_NO_NV */
     #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(HAVE_HASHDRBG)
     test_fwtpm_clear_rng_failure_atomic();

@@ -1828,7 +1828,9 @@ static TPM_RC FwCmd_Startup(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
                 oldAttrs = nv->nvPublic.attributes;
                 oldWritten = nv->written;
                 attrs = oldAttrs;
-                clearData = (attrs & TPMA_NV_CLEAR_STCLEAR) != 0 &&
+                clearData = ((attrs & TPMA_NV_CLEAR_STCLEAR) != 0 ||
+                        ((attrs & TPMA_NV_ORDERLY) != 0 && !stateShutdown &&
+                         (attrs & TPMA_NV_WRITTEN) != 0)) &&
                     ((attrs & TPMA_NV_TPM_NT) >> 4) != TPM_NT_COUNTER;
 
                 if (clearData) {
