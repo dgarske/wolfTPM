@@ -26034,6 +26034,10 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
 #ifndef FWTPM_NO_HASH_CMDS
     FWTPM_HashSeq* pendingFlushHashSeq = NULL;
 #endif
+#ifdef WOLFTPM_MLDSA
+    FWTPM_SignSeq* signSeq;
+    TPM2B_AUTH signSeqAuth;         /* Auth of a sequence the handler frees */
+#endif
 
     if (ctx == NULL || cmdBuf == NULL || rspBuf == NULL || rspSize == NULL) {
         return BAD_FUNC_ARG;
@@ -27283,6 +27287,22 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
             cmdAuths[pj].sess->sessionType == TPM_SE_POLICY);
     }
 #endif
+#ifdef WOLFTPM_MLDSA
+    /* Sign/VerifySequenceComplete free the sequence, but the response HMAC
+     * still uses its authValue (Part 1 Sec.17.6.15) */
+    signSeqAuth.size = 0;
+    if (cmdHandleCnt > 0 && (cmdCode == TPM_CC_SignSequenceComplete ||
+            cmdCode == TPM_CC_VerifySequenceComplete)) {
+        signSeq = FwFindSignSeq(ctx, cmdHandles[0]);
+        if (signSeq != NULL && signSeq->authValue.size <=
+                sizeof(signSeqAuth.buffer)) {
+            signSeqAuth.size = FwAuthTrimSize(signSeq->authValue.buffer,
+                signSeq->authValue.size);
+            XMEMCPY(signSeqAuth.buffer, signSeq->authValue.buffer,
+                signSeqAuth.size);
+        }
+    }
+#endif
     rc = entry->handler(ctx, &cmdPkt, cmdSize, &rspPkt, cmdTag);
     /* A handler that read past the end of the command parsed the missing
      * parameters as zero. Handlers that change state check this themselves
@@ -27519,6 +27539,12 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                         FwLookupEntityAuth(ctx, cmdHandles[j],
                             &authVal, &authValSz);
                     }
+                #ifdef WOLFTPM_MLDSA
+                    if (j == 0 && signSeqAuth.size > 0) {
+                        authVal = signSeqAuth.buffer;
+                        authValSz = signSeqAuth.size;
+                    }
+                #endif
                     /* Policy sessions: include authValue in HMAC key only for
                      * PolicyPassword (with sessionKey) or PolicyAuthValue */
                     if (sess->sessionType == TPM_SE_POLICY &&
@@ -27625,6 +27651,10 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
     if (pendingFlushHashSeq != NULL) {
         FwFreeHashSeq(pendingFlushHashSeq);
     }
+#endif
+
+#ifdef WOLFTPM_MLDSA
+    TPM2_ForceZero(&signSeqAuth, sizeof(signSeqAuth));
 #endif
 
     /* Deferred clear: flush transient objects after response auth is built. */

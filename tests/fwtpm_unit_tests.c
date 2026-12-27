@@ -26431,6 +26431,185 @@ static void test_fwtpm_sequence_complete_response_hmac(void)
     fwtpm_pass("SequenceComplete response HMAC uses sequence auth:", 0);
 }
 
+#if defined(WOLFTPM_MLDSA_SIGN) && defined(WOLFTPM_MLDSA_VERIFY)
+/* Start a sign or verify sequence with a 4-byte authValue, complete it under
+ * an HMAC session and check the response HMAC is keyed with that authValue.
+ * The completed sequence's parameters are copied to rspParams. */
+static void SignSeqCompleteHmacCheck(FWTPM_CTX* ctx, UINT32 keyH,
+    const byte* keyName, int keyNameSz, TPM_CC cc, const byte* params,
+    int paramsSz, byte* rspParams, int rspParamsMax)
+{
+    static const byte seqAuth[] = {0x11, 0x22, 0x33, 0x44};
+    byte nonceCaller[16];
+    byte nonceTPM[TPM_MAX_DIGEST_SIZE];
+    byte pHash[WC_SHA256_DIGEST_SIZE];
+    byte authHmac[WC_SHA256_DIGEST_SIZE];
+    byte expected[WC_SHA256_DIGEST_SIZE];
+    byte ccBuf[4];
+    UINT16 nonceTPMSz = 0;
+    UINT16 rspNonceSz;
+    UINT8 attrs = TPMA_SESSION_continueSession;
+    UINT32 seqH, sessH, rspParamSz;
+    int pos, authStart, off;
+    int rspSize = 0;
+    wc_Sha256 sha;
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0,
+        (cc == TPM_CC_SignSequenceComplete) ? TPM_CC_SignSequenceStart :
+        TPM_CC_VerifySequenceStart);
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    PutU16BE(gCmd + pos, (UINT16)sizeof(seqAuth)); pos += 2;
+    XMEMCPY(gCmd + pos, seqAuth, sizeof(seqAuth)); pos += sizeof(seqAuth);
+    if (cc == TPM_CC_VerifySequenceComplete) {
+        PutU16BE(gCmd + pos, 0); pos += 2; /* hint */
+    }
+    PutU16BE(gCmd + pos, 0); pos += 2; /* context */
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    seqH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    sessH = StartParamEncSessionHelper(ctx, TPM_SE_HMAC, TPM_ALG_NULL,
+        nonceTPM, &nonceTPMSz);
+    AssertIntNE(sessH, 0);
+    XMEMSET(nonceCaller, 0x5A, sizeof(nonceCaller));
+
+    /* A sequence has an empty Name, so only the key Name is hashed */
+    PutU32BE(ccBuf, cc);
+    AssertIntEQ(wc_InitSha256(&sha), 0);
+    AssertIntEQ(wc_Sha256Update(&sha, ccBuf, sizeof(ccBuf)), 0);
+    AssertIntEQ(wc_Sha256Update(&sha, keyName, keyNameSz), 0);
+    AssertIntEQ(wc_Sha256Update(&sha, params, paramsSz), 0);
+    AssertIntEQ(wc_Sha256Final(&sha, pHash), 0);
+    wc_Sha256Free(&sha);
+    ComputeAuthHmac(seqAuth, (UINT16)sizeof(seqAuth), pHash, nonceCaller,
+        (UINT16)sizeof(nonceCaller), nonceTPM, nonceTPMSz, NULL, 0, attrs,
+        authHmac);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, cc);
+    PutU32BE(gCmd + pos, seqH); pos += 4;
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    authStart = pos;
+    pos += 4;
+    PutU32BE(gCmd + pos, sessH); pos += 4;
+    PutU16BE(gCmd + pos, (UINT16)sizeof(nonceCaller)); pos += 2;
+    XMEMCPY(gCmd + pos, nonceCaller, sizeof(nonceCaller));
+    pos += sizeof(nonceCaller);
+    gCmd[pos++] = attrs;
+    PutU16BE(gCmd + pos, (UINT16)sizeof(authHmac)); pos += 2;
+    XMEMCPY(gCmd + pos, authHmac, sizeof(authHmac)); pos += sizeof(authHmac);
+    if (cc == TPM_CC_SignSequenceComplete) {
+        /* keyHandle needs USER auth only for signing */
+        PutU32BE(gCmd + pos, TPM_RS_PW); pos += 4;
+        PutU16BE(gCmd + pos, 0); pos += 2;
+        gCmd[pos++] = 0;
+        PutU16BE(gCmd + pos, 0); pos += 2;
+    }
+    PutU32BE(gCmd + authStart, (UINT32)(pos - authStart - 4));
+    XMEMCPY(gCmd + pos, params, paramsSz); pos += paramsSz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+
+    rspSize = 0;
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    rspParamSz = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    AssertTrue((int)rspParamSz <= rspParamsMax);
+    XMEMCPY(rspParams, gRsp + TPM2_HEADER_SIZE + 4, rspParamSz);
+    AssertIntEQ(wc_InitSha256(&sha), 0);
+    XMEMSET(ccBuf, 0, sizeof(ccBuf));
+    AssertIntEQ(wc_Sha256Update(&sha, ccBuf, sizeof(ccBuf)), 0);
+    PutU32BE(ccBuf, cc);
+    AssertIntEQ(wc_Sha256Update(&sha, ccBuf, sizeof(ccBuf)), 0);
+    AssertIntEQ(wc_Sha256Update(&sha, gRsp + TPM2_HEADER_SIZE + 4,
+        rspParamSz), 0);
+    AssertIntEQ(wc_Sha256Final(&sha, pHash), 0);
+    wc_Sha256Free(&sha);
+
+    off = RspSessOffset(gRsp, 0);
+    AssertTrue(off > 0 && off + 2 <= rspSize);
+    rspNonceSz = GetU16BE(gRsp + off);
+    AssertTrue(rspNonceSz <= TPM_MAX_DIGEST_SIZE &&
+        off + 5 + rspNonceSz + WC_SHA256_DIGEST_SIZE <= rspSize);
+    AssertIntEQ(GetU16BE(gRsp + off + 3 + rspNonceSz),
+        WC_SHA256_DIGEST_SIZE);
+    ComputeAuthHmac(seqAuth, (UINT16)sizeof(seqAuth), pHash,
+        gRsp + off + 2, rspNonceSz, nonceCaller,
+        (UINT16)sizeof(nonceCaller), NULL, 0, gRsp[off + 2 + rspNonceSz],
+        expected);
+    AssertIntEQ(XMEMCMP(expected, gRsp + off + 5 + rspNonceSz,
+        sizeof(expected)), 0);
+
+    FlushHandle(ctx, sessH);
+}
+
+/* Sign/VerifySequenceComplete key the response HMAC with the authValue of
+ * the sequence they complete (Part 1 Sec.17.6.15). */
+static void test_fwtpm_signseq_complete_response_hmac(void)
+{
+    FWTPM_CTX ctx;
+    static const byte hmacKey[] = "hmac-key-32-bytes-aaaaaaaaaaaaaa";
+    byte params[4 + WC_SHA256_DIGEST_SIZE];
+    byte out[64];
+    byte keyName[2 + WC_SHA256_DIGEST_SIZE];
+    int pos, rspSize, sensStart, pubStart, keyNameSz;
+    UINT32 keyH;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_CreatePrimary);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    sensStart = pos;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* userAuth */
+    PutU16BE(gCmd + pos, sizeof(hmacKey) - 1); pos += 2;
+    XMEMCPY(gCmd + pos, hmacKey, sizeof(hmacKey) - 1);
+    pos += sizeof(hmacKey) - 1;
+    PutU16BE(gCmd + sensStart, (UINT16)(pos - sensStart - 2));
+    pubStart = pos;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_KEYEDHASH); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(gCmd + pos, 0x00040052); pos += 4;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(gCmd + pos, TPM_ALG_HMAC); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_SHA256); pos += 2;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* unique */
+    PutU16BE(gCmd + pubStart, (UINT16)(pos - pubStart - 2));
+    PutU16BE(gCmd + pos, 0); pos += 2; /* outsideInfo */
+    PutU32BE(gCmd + pos, 0); pos += 4; /* creationPCR */
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    /* outPublic, creationData, creationHash, creationTicket, then name */
+    pos = TPM2_HEADER_SIZE + 8;
+    pos += 2 + GetU16BE(gRsp + pos);
+    pos += 2 + GetU16BE(gRsp + pos);
+    pos += 2 + GetU16BE(gRsp + pos);
+    pos += 6;
+    pos += 2 + GetU16BE(gRsp + pos);
+    keyNameSz = GetU16BE(gRsp + pos);
+    AssertIntEQ(keyNameSz, (int)sizeof(keyName));
+    XMEMCPY(keyName, gRsp + pos + 2, keyNameSz);
+
+    PutU16BE(params, 0); /* empty buffer */
+    SignSeqCompleteHmacCheck(&ctx, keyH, keyName, keyNameSz,
+        TPM_CC_SignSequenceComplete, params, 2, out, (int)sizeof(out));
+    AssertIntEQ(GetU16BE(out), TPM_ALG_HMAC);
+    XMEMCPY(params, out, sizeof(params));
+    SignSeqCompleteHmacCheck(&ctx, keyH, keyName, keyNameSz,
+        TPM_CC_VerifySequenceComplete, params, (int)sizeof(params), out,
+        (int)sizeof(out));
+
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Sign/VerifySequenceComplete response HMAC:", 0);
+}
+#endif /* WOLFTPM_MLDSA_SIGN && WOLFTPM_MLDSA_VERIFY */
+
 /* A command with no handles: the first session's HMAC also covers the
  * nonceTPM of a separate encrypt session (Part 1 Sec.19.6.5). */
 static void test_fwtpm_param_enc_session_no_handle(void)
@@ -48942,6 +49121,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_session_decrypt_attr_echoed();
     test_fwtpm_bound_auth_change_response_hmac();
     test_fwtpm_sequence_complete_response_hmac();
+#if defined(WOLFTPM_MLDSA_SIGN) && defined(WOLFTPM_MLDSA_VERIFY)
+    test_fwtpm_signseq_complete_response_hmac();
+#endif
 #endif
 #endif /* !FWTPM_NO_HASH_CMDS */
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(WOLFTPM_SMALL_STACK)
