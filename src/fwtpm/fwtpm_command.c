@@ -27530,10 +27530,17 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                         authVal = NULL;
                         authValSz = 0;
                     }
-                    cryptoRc = FwComputeSessionHmac(sess, rpHash, rpHashSz,
-                        rspAttribs,
-                        authVal, authValSz, NULL, NULL, 1 /* isResponse */,
-                        hmacBuf, &hmacSz);
+                    /* An Empty Buffer command HMAC with an empty key gets
+                     * an Empty Buffer response HMAC (Part 1 Sec.17.6.15) */
+                    if (cmdAuths[j].cmdHmacSize == 0 &&
+                            sess->sessionKey.size == 0 && authValSz == 0) {
+                        cryptoRc = 0;
+                    }
+                    else {
+                        cryptoRc = FwComputeSessionHmac(sess, rpHash,
+                            rpHashSz, rspAttribs, authVal, authValSz, NULL,
+                            NULL, 1 /* isResponse */, hmacBuf, &hmacSz);
+                    }
                     if (cryptoRc != 0) {
                         rspCryptoFailure = 1;
                         wc_ForceZero(hmacBuf, sizeof(hmacBuf));

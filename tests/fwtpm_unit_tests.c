@@ -20926,6 +20926,34 @@ static void test_fwtpm_change_auth_trailing_zeros(void)
     fwtpm_pass("ChangeAuth trailing zeros removed:", 0);
 }
 
+/* With an empty HMAC key, an Empty Buffer command HMAC gets an Empty Buffer
+ * response HMAC (Part 1 Sec.17.6.15). */
+static void test_fwtpm_session_empty_response_hmac(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 sessH;
+    int pos, rspSize;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    sessH = StartSessionHelper(&ctx, TPM_SE_HMAC);
+    AssertIntNE(sessH, 0);
+
+    pos = BuildOwnerChangeAuthSessCmd(sessH, TPMA_SESSION_continueSession,
+        NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    pos = TPM2_HEADER_SIZE + 4 + (int)GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    pos += 2 + GetU16BE(gRsp + pos) + 1; /* nonceTPM, attributes */
+    AssertIntEQ(pos + 2, rspSize);
+    AssertIntEQ(GetU16BE(gRsp + pos), 0);
+
+    FlushHandle(&ctx, sessH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Session empty response HMAC:", 0);
+}
+
 /* A command with two @auth handles that supplies only one auth entry must be
  * rejected with TPM_RC_AUTH_MISSING. */
 #ifndef FWTPM_NO_HASH_CMDS
@@ -49272,6 +49300,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_session_area_rules();
     test_fwtpm_session_auth_trailing_zeros();
     test_fwtpm_change_auth_trailing_zeros();
+    test_fwtpm_session_empty_response_hmac();
 #if !defined(NO_RSA) && defined(WOLFSSL_KEY_GEN)
     test_fwtpm_object_change_auth_trailing_zeros();
 #endif
