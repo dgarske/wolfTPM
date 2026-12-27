@@ -39910,6 +39910,36 @@ static void test_fwtpm_nv_orderly_reset_unwritten(void)
 }
 #endif /* !FWTPM_NO_NV */
 
+/* A TPML_DIGEST_VALUES count above HASH_COUNT is TPM_RC_SIZE (Part 2
+ * Section 10.9.7, Table 112), even when every digest is present. */
+static void test_fwtpm_pcr_extend_digest_count(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 count, d;
+    int cmdSz, rspSize = 0;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    count = ctx.pcrUpdateCounter;
+
+    cmdSz = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_PCR_Extend);
+    PutU32BE(gCmd + cmdSz, FW_TEST_PCR); cmdSz += 4;
+    cmdSz = AppendPwAuth(gCmd, cmdSz, NULL, 0);
+    PutU32BE(gCmd + cmdSz, HASH_COUNT + 1); cmdSz += 4;
+    for (d = 0; d < HASH_COUNT + 1; d++) {
+        PutU16BE(gCmd + cmdSz, TPM_ALG_SHA256); cmdSz += 2;
+        XMEMSET(gCmd + cmdSz, 0x42, WC_SHA256_DIGEST_SIZE);
+        cmdSz += WC_SHA256_DIGEST_SIZE;
+    }
+    PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SIZE | TPM_RC_P | TPM_RC_1);
+    AssertIntEQ(ctx.pcrUpdateCounter, count);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("PCR_Extend digest count above HASH_COUNT:", 0);
+}
+
 #if defined(WOLFTPM_FWTPM_NV_APPEND_ONLY) && !defined(FWTPM_NO_NV)
 static TPM_RC SendStartupType(FWTPM_CTX* ctx, UINT16 startupType)
 {
@@ -49018,6 +49048,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #ifndef FWTPM_NO_NV
     test_fwtpm_nv_orderly_reset_unwritten();
 #endif
+    test_fwtpm_pcr_extend_digest_count();
     test_fwtpm_shutdown_state_after_pcr_allocate();
     test_fwtpm_nv_null_primary_at_capacity();
     test_fwtpm_nv_append_shutdown();

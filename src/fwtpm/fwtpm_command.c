@@ -4505,6 +4505,9 @@ static TPM_RC FwCmd_PCR_Extend(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
 
     if (rc == 0) {
         digestCount = FwGetU32(cmd);
+        if (digestCount > HASH_COUNT) {
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
+        }
 
     #ifdef DEBUG_WOLFTPM
         printf("fwTPM: PCR_Extend(pcr=%d, digests=%d)\n",
