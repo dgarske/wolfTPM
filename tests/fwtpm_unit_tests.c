@@ -26571,6 +26571,35 @@ static void test_fwtpm_session_attribute_rules(void)
     fwtpm_pass("Session attribute rules:", 0);
 }
 
+/* decrypt is copied from the command to the response session attributes
+ * (Part 2 Sec.8.4, Table 38). */
+static void test_fwtpm_session_decrypt_attr_echoed(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 sessH;
+    int pos, rspSize;
+    UINT8 attrs = TPMA_SESSION_continueSession | TPMA_SESSION_decrypt;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    sessH = StartParamEncSessionHelper(&ctx, TPM_SE_HMAC, TPM_ALG_XOR, NULL,
+        NULL);
+    AssertIntNE(sessH, 0);
+
+    pos = BuildOwnerChangeAuthSessCmd(sessH, attrs, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    pos = TPM2_HEADER_SIZE + 4 + (int)GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    pos += 2 + GetU16BE(gRsp + pos); /* nonceTPM */
+    AssertIntGT(rspSize, pos);
+    AssertIntEQ(gRsp[pos], attrs);
+
+    FlushHandle(&ctx, sessH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Session decrypt attribute echoed:", 0);
+}
+
 /* With an HMAC authorization first, its HMAC must also cover the nonceTPM
  * of a separate encrypt or decrypt session (Part 1 Sec.19.6.5). */
 static void test_fwtpm_param_enc_session_bound_to_auth(void)
@@ -48882,6 +48911,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_param_enc_session_bound_to_auth();
     test_fwtpm_param_enc_session_no_handle();
     test_fwtpm_session_attribute_rules();
+    test_fwtpm_session_decrypt_attr_echoed();
     test_fwtpm_bound_auth_change_response_hmac();
     test_fwtpm_sequence_complete_response_hmac();
 #endif

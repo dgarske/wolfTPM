@@ -27446,8 +27446,9 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
          * rpHash is computed per-session using each session's authHash,
          * per TPM 2.0 Part 1 Section 19.6.5. */
         for (j = 0; j < cmdAuthCnt && !rspCryptoFailure; j++) {
+            /* decrypt is copied from the command (Part 2 Sec.8.4) */
             UINT8 rspAttribs = cmdAuths[j].attributes &
-                TPMA_SESSION_continueSession;
+                (TPMA_SESSION_continueSession | TPMA_SESSION_decrypt);
 #ifndef FWTPM_NO_AUDIT
             rspAttribs |= cmdAuths[j].attributes & (TPMA_SESSION_audit |
                 TPMA_SESSION_auditExclusive);
