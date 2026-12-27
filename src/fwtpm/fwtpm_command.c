@@ -5356,6 +5356,29 @@ static void FwFlushAllObjects(FWTPM_CTX* ctx)
     }
 }
 
+/* Flush the transient objects of one hierarchy. A legacy-provenance
+ * transient (hierarchy 0, a child of a pre-upgrade persistent object) goes
+ * with owner or endorsement so it cannot outlive its hierarchy. */
+static void FwFlushHierarchyObjects(FWTPM_CTX* ctx, UINT32 hierarchy)
+{
+    int i;
+    int flushUnknown = (hierarchy == TPM_RH_OWNER ||
+                        hierarchy == TPM_RH_ENDORSEMENT);
+    for (i = 0; i < FWTPM_MAX_OBJECTS; i++) {
+        if (ctx->objects[i].used &&
+            (ctx->objects[i].hierarchy == hierarchy ||
+             (flushUnknown && ctx->objects[i].hierarchy == 0))) {
+            FwFreeObject(&ctx->objects[i]);
+        }
+    }
+}
+
+/* Hierarchies whose transient objects ctx->pendingClear flushes after the
+ * response auth is built */
+#define FW_PENDING_FLUSH_OWNER       0x1
+#define FW_PENDING_FLUSH_ENDORSEMENT 0x2
+#define FW_PENDING_FLUSH_PLATFORM    0x4
+
 /* --- Session management helpers --- */
 
 /* Saved sessions retain their handles even after their RAM slots are free.
@@ -8126,7 +8149,8 @@ static TPM_RC FwCmd_Clear(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
             /* Defer object flush until after response auth is computed.
              * Sessions must remain valid for response HMAC generation.
              * Per TPM spec, Clear flushes transient objects but not sessions. */
-            ctx->pendingClear = 1;
+            ctx->pendingClear = FW_PENDING_FLUSH_OWNER |
+                FW_PENDING_FLUSH_ENDORSEMENT;
 
             XMEMSET(&ctx->ownerAuth, 0, sizeof(ctx->ownerAuth));
             XMEMSET(&ctx->endorsementAuth, 0, sizeof(ctx->endorsementAuth));
@@ -8326,7 +8350,7 @@ static TPM_RC FwCmd_ChangeEPS(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             ctx->ehDisabled = 0;
 
             /* Defer object flush until after response auth */
-            ctx->pendingClear = 1;
+            ctx->pendingClear = FW_PENDING_FLUSH_ENDORSEMENT;
 
             FwRspNoParams(rsp, cmdTag);
         }
@@ -8400,7 +8424,7 @@ static TPM_RC FwCmd_ChangePPS(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             }
 
             /* Defer object flush until after response auth */
-            ctx->pendingClear = 1;
+            ctx->pendingClear = FW_PENDING_FLUSH_PLATFORM;
 
             FwRspNoParams(rsp, cmdTag);
         }
@@ -8583,21 +8607,9 @@ static TPM_RC FwCmd_HierarchyControl(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         }
 
         /* Disabling a hierarchy flushes its transient objects (Part 1
-         * Sec.14.2); persistent objects and NV stay but become unusable.
-         * A legacy-provenance transient (hierarchy 0, a child of a
-         * pre-upgrade persistent object) is flushed under owner or
-         * endorsement disable so it cannot outlive its hierarchy. */
+         * Sec.14.2); persistent objects and NV stay but become unusable. */
         if (rc == 0 && flushHierarchy != 0) {
-            int i;
-            int flushUnknown = (flushHierarchy == TPM_RH_OWNER ||
-                                flushHierarchy == TPM_RH_ENDORSEMENT);
-            for (i = 0; i < FWTPM_MAX_OBJECTS; i++) {
-                if (ctx->objects[i].used &&
-                    (ctx->objects[i].hierarchy == flushHierarchy ||
-                     (flushUnknown && ctx->objects[i].hierarchy == 0))) {
-                    FwFreeObject(&ctx->objects[i]);
-                }
-            }
+            FwFlushHierarchyObjects(ctx, flushHierarchy);
         }
     }
 
@@ -27588,8 +27600,17 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
     /* Deferred clear: flush transient objects after response auth is built. */
     if (ctx->pendingClear) {
         int nvRc;
+        int flush = ctx->pendingClear;
         ctx->pendingClear = 0;
-        FwFlushAllObjects(ctx);
+        if (flush & FW_PENDING_FLUSH_OWNER) {
+            FwFlushHierarchyObjects(ctx, TPM_RH_OWNER);
+        }
+        if (flush & FW_PENDING_FLUSH_ENDORSEMENT) {
+            FwFlushHierarchyObjects(ctx, TPM_RH_ENDORSEMENT);
+        }
+        if (flush & FW_PENDING_FLUSH_PLATFORM) {
+            FwFlushHierarchyObjects(ctx, TPM_RH_PLATFORM);
+        }
         nvRc = FWTPM_NV_Save(ctx);
         if (nvRc != TPM_RC_SUCCESS) {
             TPM2_ForceZero(cmdAuths, sizeof(cmdAuths));

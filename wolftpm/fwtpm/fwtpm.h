@@ -1058,7 +1058,7 @@ typedef struct FWTPM_CTX {
     int powerOn;
     int wasStarted;             /* Has TPM2_Startup been called */
     int shutdownStateSaved;     /* Previous Shutdown(STATE), persisted */
-    int pendingClear;           /* Deferred clear (after response auth) */
+    int pendingClear;           /* Hierarchies to flush after response auth */
     int disableClear;           /* ClearControl: 1 = Clear is disabled */
     int globalNvWriteLock;      /* NV flag of an older image: GLOBALLOCK
                                  * indexes are write locked on load */

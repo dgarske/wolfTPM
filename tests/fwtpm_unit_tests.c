@@ -15946,6 +15946,67 @@ static void test_fwtpm_clear_revokes_endorsement_child(void)
     fwtpm_pass("Clear revokes endorsement child blobs:", 0);
 }
 
+static UINT32 CreateRsaPrimaryIn(FWTPM_CTX* ctx, UINT32 hierarchy)
+{
+    int cmdSz = BuildCreatePrimaryCmd(gCmd, TPM_ALG_RSA);
+    int rspSize = 0;
+
+    AssertIntGT(cmdSz, 0);
+    PutU32BE(gCmd + 10, hierarchy);
+    FWTPM_ProcessCommand(ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    return GetU32BE(gRsp + TPM2_HEADER_SIZE);
+}
+
+static int ObjectLoaded(const FWTPM_CTX* ctx, TPM_HANDLE handle)
+{
+    int i, found = 0;
+
+    for (i = 0; i < FWTPM_MAX_OBJECTS; i++) {
+        if (ctx->objects[i].used && ctx->objects[i].handle == handle) {
+            found = 1;
+        }
+    }
+    return found;
+}
+
+/* Clear, ChangeEPS and ChangePPS flush only the transient objects of the
+ * hierarchies they change (Part 3 Section 24.4 to 24.6). */
+static void test_fwtpm_hierarchy_change_flush(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 owner, endorsement, platform, nullHandle;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    platform = CreateRsaPrimaryIn(&ctx, TPM_RH_PLATFORM);
+    endorsement = CreateRsaPrimaryIn(&ctx, TPM_RH_ENDORSEMENT);
+    owner = CreateRsaPrimaryIn(&ctx, TPM_RH_OWNER);
+
+    AssertIntEQ(SendSimpleSessionCmd(&ctx, TPM_CC_Clear, TPM_RH_LOCKOUT),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(ObjectLoaded(&ctx, owner), 0);
+    AssertIntEQ(ObjectLoaded(&ctx, endorsement), 0);
+    AssertIntEQ(ObjectLoaded(&ctx, platform), 1);
+
+    nullHandle = CreateRsaPrimaryIn(&ctx, TPM_RH_NULL);
+    endorsement = CreateRsaPrimaryIn(&ctx, TPM_RH_ENDORSEMENT);
+    AssertIntEQ(SendSimpleSessionCmd(&ctx, TPM_CC_ChangeEPS, TPM_RH_PLATFORM),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(ObjectLoaded(&ctx, endorsement), 0);
+    AssertIntEQ(ObjectLoaded(&ctx, platform), 1);
+    AssertIntEQ(ObjectLoaded(&ctx, nullHandle), 1);
+
+    AssertIntEQ(SendSimpleSessionCmd(&ctx, TPM_CC_ChangePPS, TPM_RH_PLATFORM),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(ObjectLoaded(&ctx, platform), 0);
+    AssertIntEQ(ObjectLoaded(&ctx, nullHandle), 1);
+
+    FlushHandle(&ctx, nullHandle);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Hierarchy change flushes only its objects:", 0);
+}
+
 
 #ifndef FWTPM_NO_NV
 static void test_fwtpm_legacy_endorsement_artifacts(void)
@@ -48797,6 +48858,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #endif
     test_fwtpm_load_private_bound_to_public();
     test_fwtpm_clear_revokes_endorsement_child();
+    test_fwtpm_hierarchy_change_flush();
 #ifndef FWTPM_NO_NV
     test_fwtpm_legacy_endorsement_artifacts();
 #endif
