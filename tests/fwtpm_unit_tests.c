@@ -34487,7 +34487,12 @@ static void test_fwtpm_mssim_remote_handshake(void)
         (int)sizeof(reply));
     AssertIntEQ((int)GetU32BE(reply), FWTPM_TCP_SERVER_VERSION);
     flags = GetU32BE(reply + 4);
+#ifdef FWTPM_NO_PLATFORM_PORT
+    AssertTrue((flags & FWTPM_TCP_FLAG_PLATFORM_AVAILABLE) == 0);
+    AssertTrue((flags & FWTPM_TCP_FLAG_SUPPORTS_PP) == 0);
+#else
     AssertTrue((flags & FWTPM_TCP_FLAG_PLATFORM_AVAILABLE) != 0);
+#endif
     AssertTrue((flags & FWTPM_TCP_FLAG_NO_NV_CTL) != 0);
 #ifndef FWTPM_ALLOW_PLATFORM_PP
     AssertTrue((flags & FWTPM_TCP_FLAG_SUPPORTS_PP) == 0);
@@ -34503,6 +34508,64 @@ static void test_fwtpm_mssim_remote_handshake(void)
     (void)close(sockets[1]);
     (void)close(sockets[0]);
     fwtpm_pass("MSSIM remote handshake:", 0);
+}
+
+/* Send one mssim SEND_COMMAND of TPM2_GetRandom at the given locality and
+ * return the response code */
+static TPM_RC MssimSendAtLocality(FWTPM_CTX* ctx, int sock, int peer,
+    byte locality)
+{
+    byte req[4 + 1 + 4 + 12];
+    byte rsp[4 + TPM2_HEADER_SIZE + 4];
+
+    PutU32BE(req, FWTPM_TCP_SEND_COMMAND);
+    req[4] = locality;
+    PutU32BE(req + 5, 12);
+    PutU16BE(req + 9, TPM_ST_NO_SESSIONS);
+    PutU32BE(req + 11, 12);
+    PutU32BE(req + 15, TPM_CC_GetRandom);
+    PutU16BE(req + 19, 8);
+    AssertIntEQ((int)write(peer, req, sizeof(req)), (int)sizeof(req));
+    AssertIntEQ(FWTPM_IO_TestHandleCommandConnection(ctx, sock),
+        TPM_RC_SUCCESS);
+    AssertIntEQ((int)read(peer, rsp, 4), 4);
+    AssertIntGT((int)GetU32BE(rsp), TPM2_HEADER_SIZE - 1);
+    AssertIntEQ((int)read(peer, rsp + 4, TPM2_HEADER_SIZE),
+        TPM2_HEADER_SIZE);
+    return GetRspRC(rsp + 4);
+}
+
+/* An mssim command above FWTPM_SOCKET_MAX_LOCALITY gets TPM_RC_LOCALITY and
+ * the connection stays usable */
+static void test_fwtpm_mssim_locality_cap(void)
+{
+    FWTPM_CTX ctx;
+    int sockets[2];
+    byte drain[2 + 8 + 4];
+    int max = FWTPM_SOCKET_MAX_LOCALITY;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    AssertIntEQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+
+    if (max < 255) {
+        AssertIntEQ(MssimSendAtLocality(&ctx, sockets[0], sockets[1],
+            (byte)(max + 1)), TPM_RC_LOCALITY);
+        AssertIntEQ((int)read(sockets[1], drain, 4), 4);
+        AssertIntEQ(MssimSendAtLocality(&ctx, sockets[0], sockets[1], 255),
+            TPM_RC_LOCALITY);
+        AssertIntEQ((int)read(sockets[1], drain, 4), 4);
+    }
+    AssertIntEQ(MssimSendAtLocality(&ctx, sockets[0], sockets[1],
+        (byte)(max < 4 ? max : 4)), TPM_RC_SUCCESS);
+    /* TPM2B_DIGEST of 8 random bytes and the ack */
+    AssertIntEQ((int)read(sockets[1], drain, sizeof(drain)),
+        (int)sizeof(drain));
+
+    (void)close(sockets[1]);
+    (void)close(sockets[0]);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("MSSIM locality cap:", 0);
 }
 
 /* RESTART is a clock restart in the reference simulator, so it must leave the
@@ -34654,8 +34717,13 @@ static void test_fwtpm_mssim_accept_nodelay(void)
         TPM_RC_SUCCESS);
     AssertIntNE(cmdNoDelay, -1);
     AssertIntNE(cmdNoDelay, 0);
+#ifdef FWTPM_NO_PLATFORM_PORT
+    /* no platform listener, so no platform client is ever accepted */
+    AssertIntEQ(platNoDelay, -1);
+#else
     AssertIntNE(platNoDelay, -1);
     AssertIntNE(platNoDelay, 0);
+#endif
     fwtpm_pass("MSSIM accepted sockets TCP_NODELAY:", 0);
 }
 
@@ -48987,6 +49055,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && !defined(_WIN32)
     test_fwtpm_mssim_hash_data_framing();
     test_fwtpm_mssim_remote_handshake();
+    test_fwtpm_mssim_locality_cap();
     test_fwtpm_mssim_platform_signals();
     test_fwtpm_mssim_reply_framing();
     test_fwtpm_mssim_reply_partial_writes();

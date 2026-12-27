@@ -82,6 +82,7 @@ make
 | `FWTPM_NV_FORMAT4` | Manually (`CFLAGS=-DFWTPM_NV_FORMAT4`); off by default. Keeps the NV journal of a custom NV HAL in format 4 and leaves the format 5 code out (see [HAL and Porting](hal-and-porting.md#journal-format-5)) |
 | `FWTPM_NV_COMPAT_4_2` | `--enable-compat42` (CMake `WOLFTPM_COMPAT_4_2=yes`), or manually; off by default. NV state and private blobs that wolfTPM 4.2.0 reads, see [below](#compatibility-with-wolftpm-420) |
 | `FWTPM_NV_FILE_NO_ATOMIC` | Manually (`CFLAGS=-DFWTPM_NV_FILE_NO_ATOMIC`); off by default. Writes the NV journal file in place instead of replacing it atomically (see [HAL and Porting](hal-and-porting.md#power-loss)) |
+| `FWTPM_NO_PLATFORM_PORT` | Manually (`CFLAGS=-DFWTPM_NO_PLATFORM_PORT`); off by default. Socket transport without the platform port listener (see [Usage](usage.md#socket--swtpm-default)) |
 | `FWTPM_NV_PATH_MAX` | Manually (`CFLAGS=-DFWTPM_NV_PATH_MAX=n`); default 256. Longest path of the NV journal file with its terminator, when the file is replaced atomically (see [HAL and Porting](hal-and-porting.md#power-loss)) |
 
 No vendor commands are registered by default. Define `WOLFTPM_FWTPM_TCG_TEST` to compile in the optional `TPM2_Vendor_TCG_Test` (`0x20000000`) echo command.
@@ -144,6 +145,7 @@ All macros are compile-time overridable (for example `-DFWTPM_MAX_OBJECTS=8`).
 | `FWTPM_MAX_HMAC_DIGEST_SIZE` | 64 | HMAC output buffer (sized for SHA-512) |
 | `FWTPM_CMD_PORT` | 2321 | Default TCP command port |
 | `FWTPM_PLAT_PORT` | 2322 | Default TCP platform port |
+| `FWTPM_SOCKET_MAX_LOCALITY` | 255 | Highest locality the socket transport accepts in `SEND_COMMAND`; 255 accepts all |
 | `FWTPM_NV_FILE` | `"fwtpm_nv.bin"` | Default NV storage file path |
 | `FWTPM_NV_MAX_WRITE_ALIGN` | 64 | Max append-only program granule in bytes (upper bound on a HAL's `writeAlign`); sizes the pending-granule buffer when `WOLFTPM_FWTPM_NV_APPEND_ONLY` is set |
 | `FWTPM_PCR_BANKS` | 2 | Number of PCR banks (SHA-256 and SHA-384) |

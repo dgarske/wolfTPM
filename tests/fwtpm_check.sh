@@ -377,7 +377,11 @@ if [ -f "$WOLFTPM_OPTIONS" ]; then
     if grep -q "^#define NO_GETENV" "$WOLFTPM_OPTIONS"; then
         HAS_GETENV=0
     fi
+    SOCKET_MAX_LOC=$(sed -n \
+        's/^#define FWTPM_SOCKET_MAX_LOCALITY \([0-9xXa-fA-F]*\).*/\1/p' \
+        "$WOLFTPM_OPTIONS")
 fi
+SOCKET_MAX_LOC=$((${SOCKET_MAX_LOC:-255}))
 
 # Determine mode
 if [ $IS_FWTPM_MODE -eq 1 ]; then
@@ -616,10 +620,19 @@ if [ "${STARTED_SERVER:-0}" -eq 1 ] && [ -x "$FWTPM_RESET" ]; then
     cd "$BUILD_DIR"
     LOC_OK=1
     # PCR 20 resets at locality 2, PCR 17 at locality 4; both rejected at 0.
+    # A socket build capped below a locality rejects it with 0x907 instead.
+    LOC2_RESULT="TPM2_PCR_Reset success"
+    LOC4_RESULT="TPM2_PCR_Reset success"
+    if [ $IS_SWTPM_MODE -eq 1 ] && [ "$SOCKET_MAX_LOC" -lt 2 ]; then
+        LOC2_RESULT="TPM2_PCR_Reset failed 0x907"
+    fi
+    if [ $IS_SWTPM_MODE -eq 1 ] && [ "$SOCKET_MAX_LOC" -lt 4 ]; then
+        LOC4_RESULT="TPM2_PCR_Reset failed 0x907"
+    fi
     TPM2_SWTPM_PORT="$FWTPM_PORT" "$FWTPM_RESET" 20 -loc=2 2>&1 \
-        | grep -q "TPM2_PCR_Reset success" || LOC_OK=0
+        | grep -q "$LOC2_RESULT" || LOC_OK=0
     TPM2_SWTPM_PORT="$FWTPM_PORT" "$FWTPM_RESET" 17 -loc=4 2>&1 \
-        | grep -q "TPM2_PCR_Reset success" || LOC_OK=0
+        | grep -q "$LOC4_RESULT" || LOC_OK=0
     TPM2_SWTPM_PORT="$FWTPM_PORT" "$FWTPM_RESET" 17 -loc=0 2>&1 \
         | grep -q "TPM2_PCR_Reset failed 0x907" || LOC_OK=0
     if [ $LOC_OK -eq 1 ]; then
@@ -686,6 +699,10 @@ fi
 TPM2_TOOLS_SCRIPT="$SRC_DIR/scripts/tpm2_tools_test.sh"
 if [ $IS_SWTPM_MODE -ne 1 ]; then
     echo "SKIP: tpm2-tools (requires --enable-swtpm for TCP socket transport)"
+    SKIP=$((SKIP + 1))
+elif [ -f "$WOLFTPM_OPTIONS" ] && \
+        grep -q "^#define FWTPM_NO_PLATFORM_PORT" "$WOLFTPM_OPTIONS"; then
+    echo "SKIP: tpm2-tools (mssim TCTI needs the fwTPM platform port)"
     SKIP=$((SKIP + 1))
 elif [ -x "$TPM2_TOOLS_SCRIPT" ]; then
     echo ""

@@ -87,8 +87,10 @@ static void usage(const char* progname)
 #ifndef WOLFTPM_FWTPM_TIS
     printf("  --port <port>          Command port (default: %d)\n",
         FWTPM_CMD_PORT);
+#ifndef FWTPM_NO_PLATFORM_PORT
     printf("  --platform-port <port> Platform port (default: %d)\n",
         FWTPM_PLAT_PORT);
+#endif
 #endif
 #ifdef WOLFTPM_SPDM_RESPONDER
     printf("\nSPDM responder (TCG SPDM Binding v1.0 / DSP0274 1.3):\n");
@@ -380,7 +382,9 @@ int main(int argc, char* argv[])
     printf("wolfTPM fwTPM Server v%s\n", FWTPM_GetVersionString());
 #ifndef WOLFTPM_FWTPM_TIS
     printf("  Command port:  %d\n", ctx.cmdPort);
+#ifndef FWTPM_NO_PLATFORM_PORT
     printf("  Platform port: %d\n", ctx.platPort);
+#endif
 #endif
     printf("  Manufacturer:  %s\n", FWTPM_MANUFACTURER);
     printf("  Model:         %s\n", FWTPM_MODEL);
