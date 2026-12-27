@@ -14007,6 +14007,26 @@ static TPM_RC FwCmd_EventSequenceComplete(FWTPM_CTX* ctx, TPM2_Packet* cmd,
 
 #ifdef HAVE_ECC
 #ifndef FWTPM_NO_ECDH
+/* The ECDH point P = d * Q (Part 3 Sec.14.4 and 14.5), with the RNG-blinded
+ * multiplication of ZGen_2Phase and ECC_Encrypt. A build without it returns
+ * x only, with *ySz 0. */
+static int FwEcdhPoint(ecc_key* priv, ecc_key* peer, WC_RNG* rng,
+    byte* xBuf, word32* xSz, byte* yBuf, word32* ySz)
+{
+    int rc;
+#if !defined(FWTPM_NO_ZGEN_2PHASE) || !defined(FWTPM_NO_ECC_ENCRYPT)
+    rc = FwEccSharedPoint(priv, peer, rng, xBuf, xSz, yBuf, ySz);
+#else
+    (void)rng;
+    (void)yBuf;
+    *ySz = 0;
+    PRIVATE_KEY_UNLOCK();
+    rc = wc_ecc_shared_secret(priv, peer, xBuf, xSz);
+    PRIVATE_KEY_LOCK();
+#endif
+    return rc;
+}
+
 /* --- TPM2_ECDH_KeyGen (CC 0x0163) --- */
 static TPM_RC FwCmd_ECDH_KeyGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     int cmdSize, TPM2_Packet* rsp, UINT16 cmdTag)
@@ -14019,8 +14039,8 @@ static TPM_RC FwCmd_ECDH_KeyGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     int pubKeyInit = 0, ephKeyInit = 0;
     int wcCurve, keySz;
     UINT16 curveId;
-    byte zBuf[MAX_ECC_BYTES];
-    word32 zSz;
+    byte zBuf[MAX_ECC_BYTES], zyBuf[MAX_ECC_BYTES];
+    word32 zSz, zySz;
     byte qxBuf[MAX_ECC_BYTES], qyBuf[MAX_ECC_BYTES];
     word32 qxSz, qySz;
     int paramSzPos;
@@ -14094,12 +14114,12 @@ static TPM_RC FwCmd_ECDH_KeyGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         }
     }
 
-    /* Compute shared secret Z = ephPriv * pubKey */
+    /* Compute shared point Z = ephPriv * pubKey */
     if (rc == 0) {
         zSz = (word32)sizeof(zBuf);
-        PRIVATE_KEY_UNLOCK();
-        rc = wc_ecc_shared_secret(ephKey, pubKey, zBuf, &zSz);
-        PRIVATE_KEY_LOCK();
+        zySz = (word32)sizeof(zyBuf);
+        rc = FwEcdhPoint(ephKey, pubKey, &ctx->rng, zBuf, &zSz, zyBuf,
+            &zySz);
         if (rc != 0) {
             rc = TPM_RC_FAILURE;
         }
@@ -14123,7 +14143,8 @@ static TPM_RC FwCmd_ECDH_KeyGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         TPM2_Packet_MarkU16(rsp, &markPos);
         TPM2_Packet_AppendU16(rsp, (UINT16)zSz);
         TPM2_Packet_AppendBytes(rsp, zBuf, zSz);
-        TPM2_Packet_AppendU16(rsp, 0); /* y = empty for x-only */
+        TPM2_Packet_AppendU16(rsp, (UINT16)zySz);
+        TPM2_Packet_AppendBytes(rsp, zyBuf, zySz);
         TPM2_Packet_PlaceU16(rsp, markPos);
 
         /* pubPoint (TPM2B_ECC_POINT) */
@@ -14138,6 +14159,7 @@ static TPM_RC FwCmd_ECDH_KeyGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
 
     TPM2_ForceZero(zBuf, sizeof(zBuf));
+    TPM2_ForceZero(zyBuf, sizeof(zyBuf));
     if (ephKeyInit) {
         wc_ecc_free(ephKey);
     }
@@ -14163,8 +14185,8 @@ static TPM_RC FwCmd_ECDH_ZGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     UINT16 curveId;
     UINT16 inPointSize;
     FWTPM_DECLARE_VAR(inPoint, TPM2B_ECC_POINT);
-    byte zBuf[MAX_ECC_BYTES];
-    word32 zSz;
+    byte zBuf[MAX_ECC_BYTES], zyBuf[MAX_ECC_BYTES];
+    word32 zSz, zySz;
     int paramSzPos;
     int markPos;
 
@@ -14277,12 +14299,12 @@ static TPM_RC FwCmd_ECDH_ZGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         }
     }
 
-    /* Compute shared secret */
+    /* Compute shared point */
     if (rc == 0) {
         zSz = (word32)sizeof(zBuf);
-        PRIVATE_KEY_UNLOCK();
-        rc = wc_ecc_shared_secret(privKey, peerPub, zBuf, &zSz);
-        PRIVATE_KEY_LOCK();
+        zySz = (word32)sizeof(zyBuf);
+        rc = FwEcdhPoint(privKey, peerPub, &ctx->rng, zBuf, &zSz, zyBuf,
+            &zySz);
         if (rc != 0) {
             rc = TPM_RC_FAILURE;
         }
@@ -14292,17 +14314,19 @@ static TPM_RC FwCmd_ECDH_ZGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         /* Build response */
         paramSzPos = FwRspParamsBegin(rsp, cmdTag);
 
-        /* outPoint (TPM2B_ECC_POINT) - x-only shared secret */
+        /* outPoint (TPM2B_ECC_POINT) */
         TPM2_Packet_MarkU16(rsp, &markPos);
         TPM2_Packet_AppendU16(rsp, (UINT16)zSz);
         TPM2_Packet_AppendBytes(rsp, zBuf, zSz);
-        TPM2_Packet_AppendU16(rsp, 0); /* y = empty */
+        TPM2_Packet_AppendU16(rsp, (UINT16)zySz);
+        TPM2_Packet_AppendBytes(rsp, zyBuf, zySz);
         TPM2_Packet_PlaceU16(rsp, markPos);
 
         FwRspParamsEnd(rsp, paramSzPos);
     }
 
     TPM2_ForceZero(zBuf, sizeof(zBuf));
+    TPM2_ForceZero(zyBuf, sizeof(zyBuf));
     if (peerPubInit) {
         wc_ecc_free(peerPub);
     }

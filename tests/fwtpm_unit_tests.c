@@ -22749,6 +22749,73 @@ static void test_fwtpm_zgen_2phase_ephemeral_curve(void)
     fwtpm_pass("ZGen_2Phase ephemeral key of another curve:", 0);
 }
 #endif /* !FWTPM_NO_ZGEN_2PHASE */
+
+/* ECDH_KeyGen and ECDH_ZGen return the point P = d * Q, with both
+ * coordinates where the build has the full multiplication (Part 3
+ * Sec.14.4 and 14.5) */
+static void test_fwtpm_ecdh_full_point(void)
+{
+#if !defined(FWTPM_NO_ZGEN_2PHASE) || !defined(FWTPM_NO_ECC_ENCRYPT)
+    const UINT16 ySz = 32;
+#else
+    const UINT16 ySz = 0;
+#endif
+    FWTPM_CTX ctx;
+    ecc_key ours, check;
+    UINT32 keyH = 0;
+    byte x[32], y[32], d[32], qx[32], qy[32];
+    byte z[2 + 32 + 2 + 32];
+    word32 xSz = 32, yLen = 32, dSz = 32;
+    UINT16 zLen;
+    int pos, rspSize = 0;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    AssertIntEQ(wc_ecc_init(&ours), 0);
+    AssertIntEQ(wc_ecc_make_key_ex(&ctx.rng, 32, &ours, ECC_SECP256R1), 0);
+    PRIVATE_KEY_UNLOCK();
+    AssertIntEQ(wc_ecc_export_private_raw(&ours, x, &xSz, y, &yLen, d,
+        &dSz), 0);
+    PRIVATE_KEY_LOCK();
+    AssertIntEQ(xSz + yLen + dSz, 3 * 32);
+
+    /* userWithAuth | decrypt */
+    AssertIntEQ(SendLoadExternalEcc(&ctx, 0x00020040, x, 32, y, 32, d, 32,
+        &keyH), TPM_RC_SUCCESS);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_ECDH_KeyGen);
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    pos = TPM2_HEADER_SIZE;
+    zLen = GetU16BE(gRsp + pos); pos += 2;
+    AssertIntEQ(zLen, 4 + 32 + ySz);
+    AssertIntEQ(GetU16BE(gRsp + pos), 32);
+    AssertIntEQ(GetU16BE(gRsp + pos + 2 + 32), ySz);
+    memcpy(z, gRsp + pos, zLen); pos += zLen;
+    AssertIntEQ(GetU16BE(gRsp + pos), 4 + 32 + 32); pos += 2;
+    memcpy(qx, gRsp + pos + 2, 32);
+    memcpy(qy, gRsp + pos + 2 + 32 + 2, 32);
+
+    if (ySz != 0) {
+        AssertIntEQ(wc_ecc_init(&check), 0);
+        AssertIntEQ(FwEccImportUnsigned(&check, z + 2, 32, z + 2 + 32 + 2,
+            32, NULL, 0, ECC_SECP256R1), TPM_RC_SUCCESS);
+        AssertIntEQ(wc_ecc_check_key(&check), 0);
+        wc_ecc_free(&check);
+    }
+
+    /* ZGen of the ephemeral public point gives the same point */
+    AssertIntEQ(SendEcdhZGen(&ctx, keyH, qx, 32, qy, 32), TPM_RC_SUCCESS);
+    AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE + 4), zLen);
+    AssertIntEQ(memcmp(gRsp + TPM2_HEADER_SIZE + 6, z, zLen), 0);
+
+    wc_ecc_free(&ours);
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("ECDH_KeyGen and ECDH_ZGen shared point:", 0);
+}
 #endif /* !FWTPM_NO_ECDH */
 #endif /* HAVE_ECC */
 
@@ -48784,6 +48851,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #ifndef FWTPM_NO_ZGEN_2PHASE
     test_fwtpm_zgen_2phase_ephemeral_curve();
 #endif
+    test_fwtpm_ecdh_full_point();
 #endif
 #ifdef HAVE_ECC
     test_fwtpm_ecc_private_binding();
