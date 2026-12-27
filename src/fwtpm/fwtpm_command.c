@@ -3941,6 +3941,13 @@ static TPM_RC FwValidateKeyUsage(const TPMT_PUBLIC* pub)
             pub->parameters.keyedHashDetail.scheme.scheme != TPM_ALG_NULL) {
         return TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2;
     }
+    /* HMAC is the signing scheme and XOR the encryption scheme
+     * (Part 2 Sec.12.2.3.3) */
+    if (pub->type == TPM_ALG_KEYEDHASH && sign != decrypt &&
+            pub->parameters.keyedHashDetail.scheme.scheme ==
+                (sign ? TPM_ALG_XOR : TPM_ALG_HMAC)) {
+        return TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2;
+    }
     if (pub->type == TPM_ALG_RSA || pub->type == TPM_ALG_ECC) {
         return FwRcAddIndex(FwValidateAsymScheme(pub),
             TPM_RC_P | TPM_RC_2);

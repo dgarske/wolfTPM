@@ -3768,12 +3768,19 @@ static void test_fwtpm_create_keyedhash_scheme(void)
         TPM_RC_SUCCESS);
     AssertIntEQ(SendCreatePrimaryKeyedHash(&ctx, attrs | TPMA_OBJECT_sign,
         TPM_ALG_HMAC), TPM_RC_SUCCESS);
+    /* HMAC is the signing scheme and XOR the encryption scheme
+     * (Part 2 Sec.12.2.3.3) */
+    AssertIntEQ(SendCreatePrimaryKeyedHash(&ctx, attrs | TPMA_OBJECT_decrypt,
+        TPM_ALG_HMAC), TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2);
 
     /* A loaded or an imported object is held to the same rule */
     AssertIntEQ(SendKeyedHashPublic(&ctx, 0, TPMA_OBJECT_userWithAuth,
         TPM_ALG_HMAC), TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2);
     AssertIntEQ(SendKeyedHashPublic(&ctx, 0, TPMA_OBJECT_userWithAuth |
         TPMA_OBJECT_sign | TPMA_OBJECT_decrypt, TPM_ALG_HMAC),
+        TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2);
+    AssertIntEQ(SendKeyedHashPublic(&ctx, 0, TPMA_OBJECT_userWithAuth |
+        TPMA_OBJECT_decrypt, TPM_ALG_HMAC),
         TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2);
 #if defined(HAVE_ECC) && !defined(FWTPM_NO_KEY_MIGRATION)
     cmdSz = BuildCreatePrimaryCmd(gCmd, TPM_ALG_ECC);
@@ -22366,6 +22373,11 @@ static void test_fwtpm_loadexternal_keyedhash(void)
         0);
 #endif
     FlushHandle(&ctx, keyH);
+
+    /* XOR is not a signing scheme (userWithAuth | sign) */
+    AssertIntEQ(SendLoadExternalKeyedHash(&ctx, 0x00040040, TPM_ALG_XOR,
+        seed, sizeof(seed), key, 20, unique, &keyH),
+        TPM_RC_SCHEME | TPM_RC_P | TPM_RC_2);
 
     /* A scheme that is not a keyedHash scheme (userWithAuth | sign) */
     AssertIntEQ(SendLoadExternalKeyedHash(&ctx, 0x00040040, TPM_ALG_RSASSA,
