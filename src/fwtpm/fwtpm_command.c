@@ -14228,6 +14228,10 @@ static TPM_RC FwCmd_ECDH_ZGen(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             inPoint->point.y.size);
         rc = FwParamLast(cmd, TPM_RC_1);
     }
+    if (rc == 0 && (inPointSize == 0 || inPointSize !=
+            (UINT16)(4 + inPoint->point.x.size + inPoint->point.y.size))) {
+        rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
+    }
     if (rc == 0) {
         curveId = obj->pub.parameters.eccDetail.curveID;
         wcCurve = FwGetWcCurveId(curveId);
@@ -22613,6 +22617,7 @@ static TPM_RC FwCmd_ZGen_2Phase(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     FWTPM_Object* keyA;
     TPM2B_ECC_POINT inQsB, inQeB;
     UINT16 inScheme, counter;
+    UINT16 qsSz = 0, qeSz = 0;
     FWTPM_DECLARE_VAR(privKeyA, ecc_key);
     FWTPM_DECLARE_VAR(privEph, ecc_key);
     FWTPM_DECLARE_VAR(peerPub, ecc_key);
@@ -22651,9 +22656,7 @@ static TPM_RC FwCmd_ZGen_2Phase(FWTPM_CTX* ctx, TPM2_Packet* cmd,
 
     /* Parse inQsB (TPM2B_ECC_POINT) */
     if (rc == 0) {
-        UINT16 ptSz;
-        ptSz = FwGetU16(cmd); /* point size */
-        (void)ptSz;
+        qsSz = FwGetU16(cmd); /* point size */
         inQsB.point.x.size = FwGetU16(cmd);
         if (inQsB.point.x.size > sizeof(inQsB.point.x.buffer))
             rc = TPM_RC_SIZE;
@@ -22672,12 +22675,14 @@ static TPM_RC FwCmd_ZGen_2Phase(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0) {
         rc = FwParamRead(cmd, TPM_RC_1);
     }
+    if (rc == 0 && (qsSz == 0 ||
+            qsSz != (UINT16)(4 + inQsB.point.x.size + inQsB.point.y.size))) {
+        rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
+    }
 
     /* Parse inQeB (TPM2B_ECC_POINT) */
     if (rc == 0) {
-        UINT16 ptSz;
-        ptSz = FwGetU16(cmd);
-        (void)ptSz;
+        qeSz = FwGetU16(cmd);
         inQeB.point.x.size = FwGetU16(cmd);
         if (inQeB.point.x.size > sizeof(inQeB.point.x.buffer))
             rc = TPM_RC_SIZE;
@@ -22695,6 +22700,10 @@ static TPM_RC FwCmd_ZGen_2Phase(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
     if (rc == 0) {
         rc = FwParamRead(cmd, TPM_RC_2);
+    }
+    if (rc == 0 && (qeSz == 0 ||
+            qeSz != (UINT16)(4 + inQeB.point.x.size + inQeB.point.y.size))) {
+        rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_2;
     }
 
     /* Parse scheme and counter */

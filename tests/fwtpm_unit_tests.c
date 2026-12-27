@@ -22593,6 +22593,103 @@ static void test_fwtpm_ecc_unpadded_values(void)
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("ECC unpadded coordinates and scalar:", 0);
 }
+
+/* A TPM2B_ECC_POINT of two 32 octet coordinates, with the given size */
+static int AppendEccPoint32(byte* buf, int pos, UINT16 outer, const byte* x,
+    const byte* y)
+{
+    PutU16BE(buf + pos, outer); pos += 2;
+    PutU16BE(buf + pos, 32); pos += 2;
+    memcpy(buf + pos, x, 32); pos += 32;
+    PutU16BE(buf + pos, 32); pos += 2;
+    memcpy(buf + pos, y, 32); pos += 32;
+    return pos;
+}
+
+/* A TPM2B_ECC_POINT whose size is 0, or not the size of the point it holds,
+ * is refused with TPM_RC_SIZE */
+static void test_fwtpm_ecc_point_outer_size(void)
+{
+    static const UINT16 outer[] = { 0, 4 + 32 + 32 + 1, 4 + 32 + 32 - 1 };
+#ifndef FWTPM_NO_ZGEN_2PHASE
+    const UINT16 good = 4 + 32 + 32;
+#endif
+    FWTPM_CTX ctx;
+    ecc_key ours, peer;
+    UINT32 keyH = 0;
+    byte x[32], y[32], d[32], px[32], py[32];
+    word32 xSz = 32, ySz = 32, dSz = 32, pxSz = 32, pySz = 32;
+    const int n = (int)(sizeof(outer) / sizeof(outer[0]));
+    int i, pos, rspSize = 0;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    AssertIntEQ(wc_ecc_init(&ours), 0);
+    AssertIntEQ(wc_ecc_make_key_ex(&ctx.rng, 32, &ours, ECC_SECP256R1), 0);
+    PRIVATE_KEY_UNLOCK();
+    AssertIntEQ(wc_ecc_export_private_raw(&ours, x, &xSz, y, &ySz, d, &dSz),
+        0);
+    PRIVATE_KEY_LOCK();
+    AssertIntEQ(wc_ecc_init(&peer), 0);
+    AssertIntEQ(wc_ecc_make_key_ex(&ctx.rng, 32, &peer, ECC_SECP256R1), 0);
+    AssertIntEQ(wc_ecc_export_public_raw(&peer, px, &pxSz, py, &pySz), 0);
+    AssertIntEQ(xSz + ySz + dSz + pxSz + pySz, 5 * 32);
+
+    /* userWithAuth | decrypt */
+    AssertIntEQ(SendLoadExternalEcc(&ctx, 0x00020040, x, 32, y, 32, d, 32,
+        &keyH), TPM_RC_SUCCESS);
+
+    for (i = 0; i < n; i++) {
+        pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_ECDH_ZGen);
+        PutU32BE(gCmd + pos, keyH); pos += 4;
+        pos = AppendPwAuth(gCmd, pos, NULL, 0);
+        pos = AppendEccPoint32(gCmd, pos, outer[i], px, py);
+        PutU32BE(gCmd + 2, (UINT32)pos);
+        rspSize = 0;
+        FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+        AssertIntEQ(GetRspRC(gRsp), TPM_RC_SIZE | TPM_RC_P | TPM_RC_1);
+    }
+    AssertIntEQ(SendEcdhZGen(&ctx, keyH, px, 32, py, 32), TPM_RC_SUCCESS);
+
+#ifndef FWTPM_NO_ZGEN_2PHASE
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_EC_Ephemeral);
+    PutU16BE(gCmd + pos, TPM_ECC_NIST_P256); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    /* inQsB, then inQeB, with a bad size; then both good */
+    for (i = 0; i <= 2 * n; i++) {
+        pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_ZGen_2Phase);
+        PutU32BE(gCmd + pos, keyH); pos += 4;
+        pos = AppendPwAuth(gCmd, pos, NULL, 0);
+        pos = AppendEccPoint32(gCmd, pos, (i < n) ? outer[i] : good, px, py);
+        pos = AppendEccPoint32(gCmd, pos,
+            (i >= n && i < 2 * n) ? outer[i - n] : good, px, py);
+        PutU16BE(gCmd + pos, TPM_ALG_ECDH); pos += 2;
+        PutU16BE(gCmd + pos, ctx.ecEphemeralCounter); pos += 2;
+        PutU32BE(gCmd + 2, (UINT32)pos);
+        rspSize = 0;
+        FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+        if (i < n) {
+            AssertIntEQ(GetRspRC(gRsp), TPM_RC_SIZE | TPM_RC_P | TPM_RC_1);
+        }
+        else if (i < 2 * n) {
+            AssertIntEQ(GetRspRC(gRsp), TPM_RC_SIZE | TPM_RC_P | TPM_RC_2);
+        }
+        else {
+            AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+        }
+    }
+#endif
+
+    wc_ecc_free(&ours);
+    wc_ecc_free(&peer);
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("ECC point size in ECDH_ZGen and ZGen_2Phase:", 0);
+}
 #endif /* !FWTPM_NO_ECDH */
 #endif /* HAVE_ECC */
 
@@ -48624,6 +48721,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_wrap_private_auth_padding();
 #if defined(HAVE_ECC) && !defined(FWTPM_NO_ECDH)
     test_fwtpm_ecc_unpadded_values();
+    test_fwtpm_ecc_point_outer_size();
 #endif
 #ifdef HAVE_ECC
     test_fwtpm_ecc_private_binding();
