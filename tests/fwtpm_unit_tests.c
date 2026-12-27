@@ -24746,6 +24746,77 @@ static void test_fwtpm_import_empty_keyedhash_auth(void)
     fwtpm_pass("Import empty KEYEDHASH authorizes:", 0);
 }
 
+/* Load under parentH the imported object in blob, and return the response
+ * code */
+static TPM_RC DupLoadRc(FWTPM_CTX* ctx, UINT32 parentH, const DupBlob* blob)
+{
+    int pos, rspSize = 0;
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_Load);
+    PutU32BE(gCmd + pos, parentH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, blob->privSz); pos += 2;
+    memcpy(gCmd + pos, blob->priv, blob->privSz); pos += blob->privSz;
+    memcpy(gCmd + pos, blob->pub, blob->pubSz); pos += blob->pubSz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    if (GetRspRC(gRsp) == TPM_RC_SUCCESS) {
+        FlushHandle(ctx, GetU32BE(gRsp + TPM2_HEADER_SIZE));
+        return TPM_RC_SUCCESS;
+    }
+    return GetRspRC(gRsp);
+}
+
+/* Import and Load hold an object to the attribute rules of its creation
+ * (Part 2 Sec.8.3.3) */
+static void test_fwtpm_import_load_attributes(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 parentH;
+    int cmdSz, rspSize = 0;
+#ifdef HAVE_ECC
+    TPM_ALG_ID parentAlg = TPM_ALG_ECC;
+#else
+    TPM_ALG_ID parentAlg = TPM_ALG_RSA;
+#endif
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    /* A storage key with fixedTPM CLEAR: sensitiveDataOrigin|userWithAuth|
+     * restricted|decrypt */
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, parentAlg, 0x00030060);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    parentH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    /* restricted with sign and decrypt both SET, then both CLEAR */
+    DupBuildEmptySealed(&gDup, 0x00070040, NULL, 0);
+    AssertIntEQ(DupImport(&ctx, parentH, NULL, 0, TPM_ALG_NULL, 0, &gDup),
+        TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2);
+    DupBuildEmptySealed(&gDup, 0x00010040, NULL, 0);
+    AssertIntEQ(DupImport(&ctx, parentH, NULL, 0, TPM_ALG_NULL, 0, &gDup),
+        TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2);
+
+    /* userWithAuth */
+    DupBuildEmptySealed(&gDup, 0x00000040, NULL, 0);
+    AssertIntEQ(DupImport(&ctx, parentH, NULL, 0, TPM_ALG_NULL, 0, &gDup),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(DupLoadRc(&ctx, parentH, &gDup), TPM_RC_SUCCESS);
+    /* Under a parent with fixedTPM CLEAR, encryptedDuplication is that of
+     * the parent */
+    TransientObj(&ctx, parentH)->pub.objectAttributes |=
+        TPMA_OBJECT_encryptedDuplication;
+    AssertIntEQ(DupLoadRc(&ctx, parentH, &gDup),
+        TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2);
+    TransientObj(&ctx, parentH)->pub.objectAttributes &=
+        ~TPMA_OBJECT_encryptedDuplication;
+    AssertIntEQ(DupLoadRc(&ctx, parentH, &gDup), TPM_RC_SUCCESS);
+
+    FlushHandle(&ctx, parentH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Import and Load attribute rules:", 0);
+}
+
 /* Give the seedValue of the unwrapped TPM2B_SENSITIVE in blob->dup seedSz
  * octets, keeping the leading ones it has */
 static void DupSetSeedSize(DupBlob* blob, UINT16 seedSz)
@@ -48852,6 +48923,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_duplicate_import_rejections();
     test_fwtpm_import_known_duplicate();
     test_fwtpm_import_empty_keyedhash_auth();
+    test_fwtpm_import_load_attributes();
     test_fwtpm_import_seed_value_size();
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(WOLFTPM_SMALL_STACK)
     test_fwtpm_duplicate_rewrap_alloc_failure();

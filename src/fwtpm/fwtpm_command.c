@@ -4011,11 +4011,56 @@ static int FwX509SignMisused(const TPMT_PUBLIC* pub)
 }
 #endif
 
+/* The attribute rules of Part 2 Sec.8.3.3 for an object that is created,
+ * loaded or imported. parent is NULL for a Primary Object and for an
+ * import. */
+static TPM_RC FwValidateObjectAttributes(const TPMT_PUBLIC* pub,
+    const FWTPM_Object* parent)
+{
+    UINT32 attrs = pub->objectAttributes;
+    UINT32 parentAttrs = (parent != NULL) ? parent->pub.objectAttributes : 0;
+    int fixedTpm = (attrs & TPMA_OBJECT_fixedTPM) != 0;
+    int fixedParent = (attrs & TPMA_OBJECT_fixedParent) != 0;
+    int restricted = (attrs & TPMA_OBJECT_restricted) != 0;
+    int decrypt = (attrs & TPMA_OBJECT_decrypt) != 0;
+    int sign = (attrs & TPMA_OBJECT_sign) != 0;
+
+    if ((parent == NULL ||
+         (parentAttrs & TPMA_OBJECT_fixedTPM) != 0) &&
+            fixedTpm != fixedParent) {
+        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
+    }
+    if (parent != NULL &&
+            (parentAttrs & TPMA_OBJECT_fixedTPM) == 0 && fixedTpm) {
+        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
+    }
+    if (restricted && sign == decrypt) {
+        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
+    }
+    if (pub->type != TPM_ALG_KEYEDHASH && !sign && !decrypt) {
+        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
+    }
+    if (fixedTpm && (attrs & TPMA_OBJECT_encryptedDuplication) != 0) {
+        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
+    }
+    if (parent != NULL &&
+            (parentAttrs & TPMA_OBJECT_fixedTPM) == 0 &&
+            ((attrs ^ parentAttrs) &
+             TPMA_OBJECT_encryptedDuplication) != 0) {
+        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
+    }
+    /* An ECC signing key has no KDF (Part 2 Sec.12.2.3.6) */
+    if (pub->type == TPM_ALG_ECC && sign && !decrypt &&
+            pub->parameters.eccDetail.kdf.scheme != TPM_ALG_NULL) {
+        return TPM_RC_KDF | TPM_RC_P | TPM_RC_2;
+    }
+    return FwValidateKeyUsage(pub);
+}
+
 static TPM_RC FwValidateCreateAttributes(const TPMT_PUBLIC* pub,
     const FWTPM_Object* parent, UINT16 sensitiveDataSz)
 {
     UINT32 attrs = pub->objectAttributes;
-    UINT32 parentAttrs = (parent != NULL) ? parent->pub.objectAttributes : 0;
     int fixedTpm = (attrs & TPMA_OBJECT_fixedTPM) != 0;
     int fixedParent = (attrs & TPMA_OBJECT_fixedParent) != 0;
     int sensitiveOrigin =
@@ -4070,30 +4115,6 @@ static TPM_RC FwValidateCreateAttributes(const TPMT_PUBLIC* pub,
         return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
     }
 
-    if ((parent == NULL ||
-         (parentAttrs & TPMA_OBJECT_fixedTPM) != 0) &&
-            fixedTpm != fixedParent) {
-        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
-    }
-    if (parent != NULL &&
-            (parentAttrs & TPMA_OBJECT_fixedTPM) == 0 && fixedTpm) {
-        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
-    }
-    if (restricted && sign == decrypt) {
-        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
-    }
-    if (pub->type != TPM_ALG_KEYEDHASH && !sign && !decrypt) {
-        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
-    }
-    if (fixedTpm && (attrs & TPMA_OBJECT_encryptedDuplication) != 0) {
-        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
-    }
-    if (parent != NULL &&
-            (parentAttrs & TPMA_OBJECT_fixedTPM) == 0 &&
-            ((attrs ^ parentAttrs) &
-             TPMA_OBJECT_encryptedDuplication) != 0) {
-        return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
-    }
 #ifdef WOLFTPM_V185
     if (FwX509SignMisused(pub) ||
             ((attrs & TPMA_OBJECT_x509sign) != 0 && !asymmetric)) {
@@ -4106,12 +4127,7 @@ static TPM_RC FwValidateCreateAttributes(const TPMT_PUBLIC* pub,
         return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
     }
 #endif
-    /* An ECC signing key has no KDF (Part 2 Sec.12.2.3.6) */
-    if (pub->type == TPM_ALG_ECC && sign && !decrypt &&
-            pub->parameters.eccDetail.kdf.scheme != TPM_ALG_NULL) {
-        return TPM_RC_KDF | TPM_RC_P | TPM_RC_2;
-    }
-    return FwValidateKeyUsage(pub);
+    return FwValidateObjectAttributes(pub, parent);
 }
 
 #ifdef WOLFTPM_V185
@@ -9932,6 +9948,9 @@ static TPM_RC FwCmd_Load(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         rc = FwRcAddIndex(FwValidatePublicTemplate(&inPublic->publicArea, 0),
             TPM_RC_P | TPM_RC_2);
     }
+    if (rc == 0) {
+        rc = FwValidateObjectAttributes(&inPublic->publicArea, parent);
+    }
 #ifdef WOLFTPM_V185
     if (rc == 0) {
         rc = FwValidateLimitedAttributes(&inPublic->publicArea);
@@ -10963,7 +10982,7 @@ static TPM_RC FwCmd_Import(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             &objectPublic->publicArea, 0), TPM_RC_P | TPM_RC_2);
     }
     if (rc == 0) {
-        rc = FwValidateKeyUsage(&objectPublic->publicArea);
+        rc = FwValidateObjectAttributes(&objectPublic->publicArea, NULL);
     }
     if (rc == 0 && (objectPublic->publicArea.objectAttributes &
             (TPMA_OBJECT_fixedTPM | TPMA_OBJECT_fixedParent)) != 0) {
