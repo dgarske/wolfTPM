@@ -39257,6 +39257,53 @@ static void test_fwtpm_policy_capability_handles(void)
     fwtpm_pass("PolicyCapability handles and wide operands:", 0);
 }
 
+#if !defined(FWTPM_NO_CONTEXT) && FWTPM_MAX_SESSIONS >= 2
+/* PolicyCapability(TPM_CAP_HANDLES) names a saved session by its
+ * TPM_HT_SAVED_SESSION handle and compares that handle (Part 3 Section
+ * 23.23), although GetCapability lists it in the HMAC session form. */
+static void test_fwtpm_policy_capability_saved_session(void)
+{
+    FWTPM_CTX ctx;
+    int cmdSz, rspSize;
+    UINT32 sess, saved, savedHandle;
+    byte operandB[4];
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+    saved = StartSessionHelper(&ctx, TPM_SE_HMAC);
+    AssertIntNE(saved, 0);
+    BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 14, TPM_CC_ContextSave);
+    PutU32BE(gCmd + 10, saved);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, 14, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    savedHandle = HR_POLICY_SESSION | (saved & HR_HANDLE_MASK);
+    PutU32BE(operandB, savedHandle);
+
+    sess = StartSessionHelper(&ctx, TPM_SE_POLICY);
+    AssertIntNE(sess, 0);
+    cmdSz = fwtpm_build_policy_capability(sess, operandB, 4, 0, TPM_EO_EQ,
+        TPM_CAP_HANDLES, savedHandle);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    fwtpm_flush_handle(&ctx, sess);
+
+    sess = StartSessionHelper(&ctx, TPM_SE_POLICY);
+    AssertIntNE(sess, 0);
+    cmdSz = fwtpm_build_policy_capability(sess, operandB, 4, 0, TPM_EO_NEQ,
+        TPM_CAP_HANDLES, savedHandle);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_POLICY);
+    fwtpm_flush_handle(&ctx, sess);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("PolicyCapability on a saved session handle:", 0);
+}
+#endif
+
 #if !defined(FWTPM_NO_PARAM_ENC) && !defined(FWTPM_NO_HASH_CMDS) && \
     FWTPM_MAX_SESSIONS >= 2
 /* Part 4 assigns DECRYPT_2 to PolicyParameters, so a client may send pHash
@@ -48192,6 +48239,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #ifndef FWTPM_NO_POLICY
         test_fwtpm_policy_capability();
         test_fwtpm_policy_capability_handles();
+    #if !defined(FWTPM_NO_CONTEXT) && FWTPM_MAX_SESSIONS >= 2
+        test_fwtpm_policy_capability_saved_session();
+    #endif
     #if !defined(FWTPM_NO_PARAM_ENC) && !defined(FWTPM_NO_HASH_CMDS) && \
         FWTPM_MAX_SESSIONS >= 2
         test_fwtpm_policy_parameters_param_enc();

@@ -18347,6 +18347,14 @@ static TPM_RC FwPolicyFetchCapability(FWTPM_CTX* ctx, UINT32 capability,
             else {
                 gotId = property; /* nothing to check against */
             }
+            /* GetCapability lists a saved session in the HMAC session
+             * form; the policy compares the requested handle. */
+            if (capability == TPM_CAP_HANDLES &&
+                    (property & HR_RANGE_MASK) == HR_POLICY_SESSION &&
+                    gotId == (HR_HMAC_SESSION | (property & HR_HANDLE_MASK))) {
+                gotId = property;
+                FwStoreU32BE(capRsp + entryPos, property);
+            }
             if (gotId != property) {
                 entrySz = 0;
             }
