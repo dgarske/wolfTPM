@@ -15605,11 +15605,11 @@ static TPM_RC FwCmd_Unseal(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0 && obj->pub.type != TPM_ALG_KEYEDHASH) {
         rc = TPM_RC_TYPE | TPM_RC_H | TPM_RC_1;
     }
-    /* Per TPM 2.0 Part 3 Section 12.7.2: Unseal requires that the object
-     * has neither sign nor decrypt attributes (sealed data, not an HMAC key) */
+    /* Per TPM 2.0 Part 3 Section 12.7.1: Unseal requires that the object
+     * has none of restricted, sign and decrypt (sealed data, not a key) */
     if (rc == 0) {
-        if (obj->pub.objectAttributes &
-                (TPMA_OBJECT_sign | TPMA_OBJECT_decrypt)) {
+        if (obj->pub.objectAttributes & (TPMA_OBJECT_restricted |
+                TPMA_OBJECT_sign | TPMA_OBJECT_decrypt)) {
             rc = TPM_RC_ATTRIBUTES | TPM_RC_H | TPM_RC_1;
         }
     }

@@ -22406,6 +22406,50 @@ static void test_fwtpm_loadexternal_keyedhash(void)
     fwtpm_pass("LoadExternal KEYEDHASH sensitive area:", 0);
 }
 
+/* Unseal refuses an object with restricted, decrypt or sign SET
+ * (Part 3 Sec.12.7.1) */
+static void test_fwtpm_unseal_restricted(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 keyH = 0;
+    byte seed[WC_SHA256_DIGEST_SIZE];
+    byte key[20];
+    byte hashSrc[sizeof(seed) + sizeof(key)];
+    byte unique[WC_SHA256_DIGEST_SIZE];
+    int pos, rspSize = 0;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    memset(seed, 0x11, sizeof(seed));
+    memset(key, 0x22, sizeof(key));
+    memcpy(hashSrc, seed, sizeof(seed));
+    memcpy(hashSrc + sizeof(seed), key, sizeof(key));
+    AssertIntEQ(wc_Sha256Hash(hashSrc, (word32)sizeof(hashSrc), unique), 0);
+
+    /* userWithAuth */
+    AssertIntEQ(SendLoadExternalKeyedHash(&ctx, 0x00000040, TPM_ALG_NULL,
+        seed, sizeof(seed), key, sizeof(key), unique, &keyH),
+        TPM_RC_SUCCESS);
+    TransientObj(&ctx, keyH)->pub.objectAttributes |= TPMA_OBJECT_restricted;
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_Unseal);
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_ATTRIBUTES | TPM_RC_H | TPM_RC_1);
+
+    TransientObj(&ctx, keyH)->pub.objectAttributes &= ~TPMA_OBJECT_restricted;
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE + 4), sizeof(key));
+
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Unseal of a restricted object:", 0);
+}
+
 /* LoadExternal of the TPMT_PUBLIC in area with no sensitive area */
 static TPM_RC SendLoadExternalArea(FWTPM_CTX* ctx, const byte* area,
     UINT16 areaSz, UINT32 hierarchy, UINT32* handle)
@@ -48772,6 +48816,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_loadexternal_symcipher_bad_keysize_rejected();
     test_fwtpm_loadexternal_symcipher_unique();
     test_fwtpm_loadexternal_keyedhash();
+    test_fwtpm_unseal_restricted();
 #if !defined(WOLFTPM_MLKEM) || !defined(WOLFTPM_MLDSA) || \
     !defined(HAVE_ECC) || defined(NO_AES) || defined(NO_RSA)
     test_fwtpm_loadexternal_unbuilt_type();
