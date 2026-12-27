@@ -18505,6 +18505,12 @@ static void test_fwtpm_test_parms(void)
     UINT32 parentH;
 #ifndef NO_RSA
     static const UINT16 keyBits[] = { 0, 1024, 2048, 3072, 4096 };
+#endif
+#ifndef NO_AES
+    static const UINT16 symModes[] = { TPM_ALG_CFB, TPM_ALG_CBC,
+        TPM_ALG_ECB, TPM_ALG_NULL, TPM_ALG_CTR, TPM_ALG_OFB };
+#endif
+#if !defined(NO_RSA) || !defined(NO_AES)
     UINT32 i;
 #endif
     memset(&ctx, 0, sizeof(ctx));
@@ -18734,6 +18740,23 @@ static void test_fwtpm_test_parms(void)
     rspSize = 0;
     FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
     AssertIntEQ(GetRspRC(gRsp), TPM_RC_VALUE | TPM_RC_P | TPM_RC_1);
+
+    /* Only the modes EncryptDecrypt runs, plus TPM_ALG_NULL, which leaves
+     * the mode to each EncryptDecrypt call */
+    for (i = 0; i < sizeof(symModes) / sizeof(symModes[0]); i++) {
+        TPM_RC expected = (symModes[i] == TPM_ALG_CTR ||
+            symModes[i] == TPM_ALG_OFB) ?
+            (TPM_RC_MODE | TPM_RC_P | TPM_RC_1) : TPM_RC_SUCCESS;
+        pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_TestParms);
+        PutU16BE(gCmd + pos, TPM_ALG_SYMCIPHER); pos += 2;
+        PutU16BE(gCmd + pos, TPM_ALG_AES); pos += 2;
+        PutU16BE(gCmd + pos, 128); pos += 2;
+        PutU16BE(gCmd + pos, symModes[i]); pos += 2;
+        PutU32BE(gCmd + 2, (UINT32)pos);
+        rspSize = 0;
+        FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+        AssertIntEQ(GetRspRC(gRsp), expected);
+    }
 #else
     /* Without AES the only symmetric algorithm is unsupported. */
     pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_TestParms);

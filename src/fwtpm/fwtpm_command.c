@@ -3484,7 +3484,6 @@ static TPM_RC FwTestSymDef(const TPMT_SYM_DEF* sym)
             rc = TPM_RC_KEY_SIZE;
         }
         else if (mode != TPM_ALG_CFB && mode != TPM_ALG_CBC &&
-                mode != TPM_ALG_CTR && mode != TPM_ALG_OFB &&
                 mode != TPM_ALG_ECB) {
             rc = TPM_RC_MODE;
         }
@@ -3630,6 +3629,7 @@ static TPM_RC FwTestPublicParms(TPM2_Packet* cmd, UINT16 algType)
 {
     TPM_RC rc = TPM_RC_SUCCESS;
     TPMU_PUBLIC_PARMS params;
+    TPMT_SYM_DEF symDef;
 
     XMEMSET(&params, 0, sizeof(params));
     TPM2_Packet_ParsePublicParms(cmd, algType, &params);
@@ -3640,7 +3640,12 @@ static TPM_RC FwTestPublicParms(TPM2_Packet* cmd, UINT16 algType)
             rc = TPM_RC_SYMMETRIC;
         }
         else {
-            rc = FwTestSymDef((const TPMT_SYM_DEF*)&params.symDetail.sym);
+            symDef = *(const TPMT_SYM_DEF*)&params.symDetail.sym;
+            /* TPMI_ALG_SYM_MODE+: EncryptDecrypt then supplies the mode */
+            if (symDef.mode.sym == TPM_ALG_NULL) {
+                symDef.mode.sym = TPM_ALG_CFB;
+            }
+            rc = FwTestSymDef(&symDef);
         }
     }
     else if (algType == TPM_ALG_KEYEDHASH) {
