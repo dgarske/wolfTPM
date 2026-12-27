@@ -22306,6 +22306,109 @@ static void test_fwtpm_loadexternal_keyedhash(void)
     fwtpm_pass("LoadExternal KEYEDHASH sensitive area:", 0);
 }
 
+#if !defined(WOLFTPM_MLKEM) || !defined(WOLFTPM_MLDSA) || \
+    !defined(HAVE_ECC) || defined(NO_AES) || defined(NO_RSA)
+/* LoadExternal of the TPMT_PUBLIC in area with no sensitive area */
+static TPM_RC SendLoadExternalArea(FWTPM_CTX* ctx, const byte* area,
+    UINT16 areaSz, UINT32 hierarchy, UINT32* handle)
+{
+    int pos, rspSize = 0;
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_LoadExternal);
+    PutU16BE(gCmd + pos, 0); pos += 2; /* inPrivate */
+    PutU16BE(gCmd + pos, areaSz); pos += 2;
+    memcpy(gCmd + pos, area, areaSz); pos += areaSz;
+    PutU32BE(gCmd + pos, hierarchy); pos += 4;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
+    if (GetRspRC(gRsp) == TPM_RC_SUCCESS && handle != NULL) {
+        *handle = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    }
+    return GetRspRC(gRsp);
+}
+
+/* A public area of a type this build does not have is refused */
+static void test_fwtpm_loadexternal_unbuilt_type(void)
+{
+    FWTPM_CTX ctx;
+    byte area[64];
+    UINT16 pos;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+#ifndef WOLFTPM_MLKEM
+    pos = 0;
+    PutU16BE(area + pos, 0x00A0); pos += 2; /* TPM_ALG_MLKEM */
+    PutU16BE(area + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(area + pos, 0x00020040); pos += 4; /* userWithAuth|decrypt */
+    PutU16BE(area + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(area + pos, TPM_ALG_NULL); pos += 2; /* symmetric */
+    PutU16BE(area + pos, 2); pos += 2; /* parameterSet */
+    PutU16BE(area + pos, 0); pos += 2; /* unique */
+    AssertIntEQ(SendLoadExternalArea(&ctx, area, pos, TPM_RH_NULL, NULL),
+        TPM_RC_TYPE | TPM_RC_P | TPM_RC_2);
+#endif
+#ifndef WOLFTPM_MLDSA
+    pos = 0;
+    PutU16BE(area + pos, 0x00A1); pos += 2; /* TPM_ALG_MLDSA */
+    PutU16BE(area + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(area + pos, 0x00040040); pos += 4; /* userWithAuth|sign */
+    PutU16BE(area + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(area + pos, 2); pos += 2; /* parameterSet */
+    area[pos++] = NO; /* allowExternalMu */
+    PutU16BE(area + pos, 0); pos += 2; /* unique */
+    AssertIntEQ(SendLoadExternalArea(&ctx, area, pos, TPM_RH_NULL, NULL),
+        TPM_RC_TYPE | TPM_RC_P | TPM_RC_2);
+#endif
+#ifdef NO_RSA
+    pos = 0;
+    PutU16BE(area + pos, TPM_ALG_RSA); pos += 2;
+    PutU16BE(area + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(area + pos, 0x00040040); pos += 4; /* userWithAuth|sign */
+    PutU16BE(area + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(area + pos, TPM_ALG_NULL); pos += 2; /* symmetric */
+    PutU16BE(area + pos, TPM_ALG_NULL); pos += 2; /* scheme */
+    PutU16BE(area + pos, 2048); pos += 2; /* keyBits */
+    PutU32BE(area + pos, 0); pos += 4; /* exponent */
+    PutU16BE(area + pos, 0); pos += 2; /* unique */
+    AssertIntEQ(SendLoadExternalArea(&ctx, area, pos, TPM_RH_NULL, NULL),
+        TPM_RC_TYPE | TPM_RC_P | TPM_RC_2);
+#endif
+#ifndef HAVE_ECC
+    pos = 0;
+    PutU16BE(area + pos, TPM_ALG_ECC); pos += 2;
+    PutU16BE(area + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(area + pos, 0x00040040); pos += 4; /* userWithAuth|sign */
+    PutU16BE(area + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(area + pos, TPM_ALG_NULL); pos += 2; /* symmetric */
+    PutU16BE(area + pos, TPM_ALG_NULL); pos += 2; /* scheme */
+    PutU16BE(area + pos, TPM_ECC_NIST_P256); pos += 2;
+    PutU16BE(area + pos, TPM_ALG_NULL); pos += 2; /* kdf */
+    PutU16BE(area + pos, 0); pos += 2; /* unique.x */
+    PutU16BE(area + pos, 0); pos += 2; /* unique.y */
+    AssertIntEQ(SendLoadExternalArea(&ctx, area, pos, TPM_RH_NULL, NULL),
+        TPM_RC_TYPE | TPM_RC_P | TPM_RC_2);
+#endif
+#ifdef NO_AES
+    pos = 0;
+    PutU16BE(area + pos, TPM_ALG_SYMCIPHER); pos += 2;
+    PutU16BE(area + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(area + pos, 0x00060040); pos += 4; /* userWithAuth|sign|decrypt */
+    PutU16BE(area + pos, 0); pos += 2; /* authPolicy */
+    PutU16BE(area + pos, TPM_ALG_AES); pos += 2;
+    PutU16BE(area + pos, 128); pos += 2;
+    PutU16BE(area + pos, TPM_ALG_CFB); pos += 2;
+    PutU16BE(area + pos, 0); pos += 2; /* unique */
+    AssertIntEQ(SendLoadExternalArea(&ctx, area, pos, TPM_RH_NULL, NULL),
+        TPM_RC_TYPE | TPM_RC_P | TPM_RC_2);
+#endif
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("LoadExternal of an unbuilt type:", 0);
+}
+#endif /* !WOLFTPM_MLKEM || !WOLFTPM_MLDSA || !HAVE_ECC || NO_AES... */
+
 #ifdef HAVE_ECC
 /* LoadExternal of a P-256 key, public only when d is NULL. sensType is the
  * sensitiveType sent with d. */
@@ -48469,6 +48572,10 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_loadexternal_symcipher_bad_keysize_rejected();
     test_fwtpm_loadexternal_symcipher_unique();
     test_fwtpm_loadexternal_keyedhash();
+#if !defined(WOLFTPM_MLKEM) || !defined(WOLFTPM_MLDSA) || \
+    !defined(HAVE_ECC) || defined(NO_AES) || defined(NO_RSA)
+    test_fwtpm_loadexternal_unbuilt_type();
+#endif
     test_fwtpm_load_private_seed_value();
     test_fwtpm_wrap_private_max_sensitive();
     test_fwtpm_unwrap_private_oversize();

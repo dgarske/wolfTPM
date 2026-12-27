@@ -3732,8 +3732,8 @@ static int FwMlkemPubKeySize(TPMI_MLKEM_PARAMETER_SET ps)
  * (TPM_RC_VALUE), external-mu requests fwTPM cannot honor (TPM_RC_EXT_MU), an
  * invalid Hash-ML-DSA hash (TPM_RC_HASH), and invalid ML-KEM symmetric
  * parameters (TPM_RC_SYMMETRIC). When checkPubSize is set, the caller-supplied
- * unique public key must match the parameter set (TPM_RC_KEY_SIZE). Other
- * types pass through, except RSA in a NO_RSA build (TPM_RC_TYPE). */
+ * unique public key must match the parameter set (TPM_RC_KEY_SIZE). A type
+ * the build does not have is refused (TPM_RC_TYPE). */
 static TPM_RC FwValidatePublicTemplate(const TPMT_PUBLIC* pub,
     int checkPubSize)
 {
@@ -3802,11 +3802,16 @@ static TPM_RC FwValidatePublicTemplate(const TPMT_PUBLIC* pub,
             rc = TPM_RC_TYPE;
             break;
 #endif /* WOLFTPM_PQC && !WOLFTPM_HASH_MLDSA */
-#ifdef NO_RSA
+#ifndef NO_RSA
         case TPM_ALG_RSA:
-            rc = TPM_RC_TYPE;
-            break;
 #endif
+#ifdef HAVE_ECC
+        case TPM_ALG_ECC:
+#endif
+#ifndef NO_AES
+        case TPM_ALG_SYMCIPHER:
+#endif
+            break;
 #ifdef WOLFTPM_MLKEM
         case TPM_ALG_MLKEM: {
             int sz = FwMlkemPubKeySize(
@@ -3839,6 +3844,7 @@ static TPM_RC FwValidatePublicTemplate(const TPMT_PUBLIC* pub,
         }
 #endif /* WOLFTPM_MLKEM */
         default:
+            rc = TPM_RC_TYPE;
             break;
     }
     return rc;
