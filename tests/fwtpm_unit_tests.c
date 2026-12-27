@@ -20588,6 +20588,72 @@ static void test_fwtpm_sessions_trial_in_auth_slot_rejected(void)
     fwtpm_pass("Clear SESSIONS trial session (AUTH_TYPE):", 0);
 }
 
+/* HierarchyChangeAuth(owner) authorized by sessH with an Empty Buffer HMAC,
+ * which an unbound, unsalted session accepts while ownerAuth is empty. */
+static int BuildOwnerChangeAuthSessCmd(UINT32 sessH, UINT8 attrs,
+    const byte* newAuth, int newAuthSz)
+{
+    int pos, authStart;
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_HierarchyChangeAuth);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    authStart = pos; pos += 4;
+    PutU32BE(gCmd + pos, sessH); pos += 4;
+    PutU16BE(gCmd + pos, 16); pos += 2;
+    memset(gCmd + pos, 0x5C, 16); pos += 16; /* nonceCaller */
+    gCmd[pos++] = attrs;
+    PutU16BE(gCmd + pos, 0); pos += 2; /* hmac */
+    PutU32BE(gCmd + authStart, (UINT32)(pos - authStart - 4));
+    PutU16BE(gCmd + pos, (UINT16)newAuthSz); pos += 2;
+    if (newAuthSz > 0) {
+        memcpy(gCmd + pos, newAuth, newAuthSz);
+        pos += newAuthSz;
+    }
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    return pos;
+}
+
+static int fwtpm_session_loaded(FWTPM_CTX* ctx, UINT32 sessH)
+{
+    int i;
+    for (i = 0; i < FWTPM_MAX_SESSIONS; i++) {
+        if (ctx->sessions[i].used && ctx->sessions[i].handle == sessH) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* continueSession CLEAR closes a session only after successful completion
+ * (Part 2 Sec.8.4, Table 38). */
+static void test_fwtpm_session_kept_after_failed_command(void)
+{
+    FWTPM_CTX ctx;
+    int pos, rspSize;
+    UINT32 sessH;
+    byte bigAuth[TPM_SHA256_DIGEST_SIZE + 8];
+
+    memset(&ctx, 0, sizeof(ctx));
+    memset(bigAuth, 0x33, sizeof(bigAuth));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    sessH = StartSessionHelper(&ctx, TPM_SE_HMAC);
+    AssertIntNE(sessH, 0);
+
+    pos = BuildOwnerChangeAuthSessCmd(sessH, 0, bigAuth, sizeof(bigAuth));
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SIZE | TPM_RC_P | TPM_RC_1);
+    AssertIntEQ(fwtpm_session_loaded(&ctx, sessH), 1);
+
+    pos = BuildOwnerChangeAuthSessCmd(sessH, 0, NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(fwtpm_session_loaded(&ctx, sessH), 0);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Session kept after a failed command:", 0);
+}
+
 /* A command with two @auth handles that supplies only one auth entry must be
  * rejected with TPM_RC_AUTH_MISSING. */
 #ifndef FWTPM_NO_HASH_CMDS
@@ -48900,6 +48966,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_clear_no_sessions_returns_auth_missing();
     test_fwtpm_sessions_empty_autharea_rejected();
     test_fwtpm_sessions_trial_in_auth_slot_rejected();
+    test_fwtpm_session_kept_after_failed_command();
 #ifndef FWTPM_NO_HASH_CMDS
     test_fwtpm_sessions_short_authcount_rejected();
     test_fwtpm_event_sequence_update_counter();

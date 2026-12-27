@@ -27555,8 +27555,9 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
 
     /* Per TPM 2.0 spec Part 1 Section 19.6.4: flush sessions where the caller
      * did NOT set the continueSession bit in the command attributes.
-     * This must happen AFTER the response auth area is built. */
-    for (pj = 0; pj < cmdAuthCnt; pj++) {
+     * This must happen AFTER the response auth area is built, and only when
+     * the command succeeded (Part 2 Sec.8.4, Table 38). */
+    for (pj = 0; rc == TPM_RC_SUCCESS && pj < cmdAuthCnt; pj++) {
         if (cmdAuths[pj].sess != NULL &&
             !(cmdAuths[pj].attributes & TPMA_SESSION_continueSession)) {
             if (cmdAuths[pj].sess == pendingFlushSess) {
