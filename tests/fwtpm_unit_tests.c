@@ -11637,6 +11637,18 @@ static void test_fwtpm_null_args(void)
 /* Additional helpers for advanced tests                               */
 /* ================================================================== */
 
+
+/* newAuth of 32 octets followed by zero octets. */
+static int PutPaddedAuth(byte* buf)
+{
+    int pos = 0;
+    PutU16BE(buf + pos, TPM_SHA256_DIGEST_SIZE + 4); pos += 2;
+    memset(buf + pos, 0x6B, TPM_SHA256_DIGEST_SIZE);
+    pos += TPM_SHA256_DIGEST_SIZE;
+    memset(buf + pos, 0, 4); pos += 4;
+    return pos;
+}
+
 /* Append one authorization entry to buf at offset pos.
  * Returns new pos after auth area. */
 static int AppendAuth(byte* buf, int pos, UINT32 sessionHandle,
@@ -15201,6 +15213,42 @@ static TPM_RC SendLoadCmd(FWTPM_CTX* ctx, UINT32 parent,
     return GetRspRC(gRsp);
 }
 
+/* ObjectChangeAuth trims newAuth before its nameAlg size limit
+ * (Part 3 Sec.12.8). */
+static void test_fwtpm_object_change_auth_trailing_zeros(void)
+{
+    FWTPM_CTX ctx;
+    byte priv[sizeof(TPM2B_PRIVATE)];
+    byte pub[sizeof(TPM2B_PUBLIC)];
+    UINT16 privSz, pubSz;
+    UINT32 parentH, keyH;
+    int pos, rspSize;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    parentH = CreatePrimaryHelper(&ctx, TPM_ALG_RSA);
+    AssertIntNE(parentH, 0);
+    CreateChildBlobs(&ctx, parentH, priv, &privSz, pub, &pubSz);
+    AssertIntEQ(SendLoadCmd(&ctx, parentH, priv, privSz, pub, pubSz),
+        TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_ObjectChangeAuth);
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    PutU32BE(gCmd + pos, parentH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    pos += PutPaddedAuth(gCmd + pos);
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    FlushHandle(&ctx, keyH);
+    FlushHandle(&ctx, parentH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("ObjectChangeAuth trailing zeros removed:", 0);
+}
+
 /* Two outPrivate and the outPublic of one RSA 2048 storage key, made by a
  * build that kept the whole private key in the blob. Their parent is the RSA
  * primary key of BuildCreatePrimaryCmd under an owner seed of 0x5A bytes.
@@ -16545,6 +16593,53 @@ static TPM_RC SendSetOwnerPolicy(FWTPM_CTX* ctx, const byte* policy,
     PutU32BE(gCmd + 2, (UINT32)pos);
     FWTPM_ProcessCommand(ctx, gCmd, pos, gRsp, &rspSize, 0);
     return GetRspRC(gRsp);
+}
+
+/* NV_ChangeAuth trims newAuth before its nameAlg size limit
+ * (Part 3 Sec.31.15) and stores the trimmed value. */
+static void test_fwtpm_nv_change_auth_trailing_zeros(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 nvIdx = 0x01500079;
+    UINT32 sessH;
+    byte params[4];
+    byte policy[WC_SHA256_DIGEST_SIZE];
+    int pos, rspSize, i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    PutU32BE(params, TPM_CC_NV_ChangeAuth);
+    sessH = StartPolicyWith(&ctx, TPM_SE_TRIAL, TPM_CC_PolicyCommandCode,
+        params, sizeof(params), policy);
+    FlushHandle(&ctx, sessH);
+    pos = BuildNvDefineCmdEx(gCmd, nvIdx, 8, TPMA_NV_OWNERWRITE |
+        TPMA_NV_OWNERREAD | TPMA_NV_NO_DA, NULL, 0, policy, sizeof(policy));
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    sessH = StartPolicyWith(&ctx, TPM_SE_POLICY, TPM_CC_PolicyCommandCode,
+        params, sizeof(params), NULL);
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_NV_ChangeAuth);
+    PutU32BE(gCmd + pos, nvIdx); pos += 4;
+    pos = AppendAuth(gCmd, pos, sessH, 0, NULL, 0);
+    pos += PutPaddedAuth(gCmd + pos);
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    for (i = 0; i < FWTPM_MAX_NV_INDICES; i++) {
+        if (ctx.nvIndices[i].inUse &&
+                ctx.nvIndices[i].nvPublic.nvIndex == nvIdx) {
+            AssertIntEQ(ctx.nvIndices[i].authValue.size,
+                TPM_SHA256_DIGEST_SIZE);
+        }
+    }
+
+    AssertIntEQ(SendNvLockCmd(&ctx, TPM_CC_NV_UndefineSpace, nvIdx),
+        TPM_RC_SUCCESS);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("NV_ChangeAuth trailing zeros removed:", 0);
 }
 
 /* NV_Write of one octet authorized by ownerPolicy through sessH */
@@ -20785,6 +20880,50 @@ static void test_fwtpm_session_auth_trailing_zeros(void)
 
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("Session auth trailing zeros removed:", 0);
+}
+
+/* The size limit on a new authValue applies after its trailing zeros are
+ * removed (Part 3 Sec.22.7 and Sec.24.8), and the trimmed value is kept. */
+static void test_fwtpm_change_auth_trailing_zeros(void)
+{
+    FWTPM_CTX ctx;
+    int pos, rspSize;
+    byte pw[TPM_SHA256_DIGEST_SIZE];
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_HierarchyChangeAuth);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    pos += PutPaddedAuth(gCmd + pos);
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.ownerAuth.size, TPM_SHA256_DIGEST_SIZE);
+    memset(pw, 0x6B, sizeof(pw));
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_HierarchyChangeAuth);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, pw, sizeof(pw));
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_PCR_SetAuthValue);
+    PutU32BE(gCmd + pos, FW_TEST_PCR); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    pos += PutPaddedAuth(gCmd + pos);
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.pcrAuth[FW_TEST_PCR].size, TPM_SHA256_DIGEST_SIZE);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("ChangeAuth trailing zeros removed:", 0);
 }
 
 /* A command with two @auth handles that supplies only one auth entry must be
@@ -49102,6 +49241,13 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_session_kept_after_failed_command();
     test_fwtpm_session_area_rules();
     test_fwtpm_session_auth_trailing_zeros();
+    test_fwtpm_change_auth_trailing_zeros();
+#if !defined(NO_RSA) && defined(WOLFSSL_KEY_GEN)
+    test_fwtpm_object_change_auth_trailing_zeros();
+#endif
+#if !defined(FWTPM_NO_NV) && !defined(FWTPM_NO_POLICY)
+    test_fwtpm_nv_change_auth_trailing_zeros();
+#endif
 #ifndef FWTPM_NO_HASH_CMDS
     test_fwtpm_sessions_short_authcount_rejected();
     test_fwtpm_event_sequence_update_counter();

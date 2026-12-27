@@ -4981,7 +4981,17 @@ static TPM_RC FwCmd_PCR_SetAuthPolicy(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     return rc;
 }
 
+/* Size of a new authValue without its trailing zeros (Part 1 Sec.17.6.4.3) */
+static UINT16 FwAuthTrimSize(const byte* auth, UINT16 authSz)
+{
+    while (authSz > 0 && auth[authSz - 1] == 0) {
+        authSz--;
+    }
+    return authSz;
+}
+
 /* --- TPM2_PCR_SetAuthValue (CC 0x0183) --- */
+
 /* Set the auth value for a PCR. Per spec Section 22.7. */
 static TPM_RC FwCmd_PCR_SetAuthValue(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     int cmdSize, TPM2_Packet* rsp, UINT16 cmdTag)
@@ -5008,7 +5018,7 @@ static TPM_RC FwCmd_PCR_SetAuthValue(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0) {
         newAuthSz = FwGetU16(cmd);
         if (newAuthSz > sizeof(newAuthBuf))
-            rc = TPM_RC_SIZE;
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
     }
     if (rc == 0 && newAuthSz > 0) {
         TPM2_Packet_ParseBytes(cmd, newAuthBuf, newAuthSz);
@@ -5016,10 +5026,13 @@ static TPM_RC FwCmd_PCR_SetAuthValue(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0) {
         rc = FwParamLast(cmd, TPM_RC_1);
     }
+    if (rc == 0) {
+        newAuthSz = FwAuthTrimSize(newAuthBuf, newAuthSz);
+    }
 
     /* PCR auth must not exceed the SHA-256 bank digest size */
     if (rc == 0 && (int)newAuthSz > TPM2_GetHashDigestSize(TPM_ALG_SHA256)) {
-        rc = TPM_RC_SIZE;
+        rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
     }
 
     if (rc == 0) {
@@ -8888,6 +8901,7 @@ static TPM_RC FwCmd_HierarchyChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
     if (rc == 0 && newAuthSize > 0) {
         TPM2_Packet_ParseBytes(cmd, newAuthBuf, newAuthSize);
+        newAuthSize = FwAuthTrimSize(newAuthBuf, newAuthSize);
     }
     if (rc == 0) {
         rc = FwParamLast(cmd, TPM_RC_1);
@@ -9754,7 +9768,7 @@ static TPM_RC FwCmd_ObjectChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0) {
         newAuth.size = FwGetU16(cmd);
         if (newAuth.size > sizeof(newAuth.buffer)) {
-            rc = TPM_RC_SIZE;
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
         }
     }
     if (rc == 0 && newAuth.size > 0) {
@@ -9763,6 +9777,7 @@ static TPM_RC FwCmd_ObjectChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         }
         if (rc == 0) {
             TPM2_Packet_ParseBytes(cmd, newAuth.buffer, newAuth.size);
+            newAuth.size = FwAuthTrimSize(newAuth.buffer, newAuth.size);
         }
     }
     if (rc == 0) {
@@ -9773,7 +9788,7 @@ static TPM_RC FwCmd_ObjectChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0 && obj != NULL) {
         int digestSz = TPM2_GetHashDigestSize(obj->pub.nameAlg);
         if (digestSz > 0 && (int)newAuth.size > digestSz) {
-            rc = TPM_RC_SIZE;
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
         }
     }
 
@@ -20170,7 +20185,7 @@ static TPM_RC FwCmd_NV_ChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0) {
         newAuthSize = FwGetU16(cmd);
         if (newAuthSize > (UINT16)sizeof(newAuthBuf)) {
-            rc = TPM_RC_SIZE;
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
         }
         else if (newAuthSize > 0 && cmd->pos + newAuthSize > cmdSize) {
             rc = TPM_RC_COMMAND_SIZE;
@@ -20178,6 +20193,7 @@ static TPM_RC FwCmd_NV_ChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
     if (rc == 0 && newAuthSize > 0) {
         TPM2_Packet_ParseBytes(cmd, newAuthBuf, newAuthSize);
+        newAuthSize = FwAuthTrimSize(newAuthBuf, newAuthSize);
     }
     if (rc == 0) {
         rc = FwParamLast(cmd, TPM_RC_1);
@@ -20192,7 +20208,7 @@ static TPM_RC FwCmd_NV_ChangeAuth(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0 && newAuthSize > 0) {
         int digestSz = TPM2_GetHashDigestSize(nv->nvPublic.nameAlg);
         if (digestSz > 0 && (int)newAuthSize > digestSz) {
-            rc = TPM_RC_SIZE;
+            rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_1;
         }
     }
 
