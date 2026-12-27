@@ -34,6 +34,10 @@
 #ifndef FWTPM_NV_FILE
 #define FWTPM_NV_FILE "fwtpm_nv.bin"
 #endif
+/* Integrity key file of the FWTPM_NV_FILE journal */
+#ifndef FWTPM_NV_KEY_FILE
+#define FWTPM_NV_KEY_FILE FWTPM_NV_FILE ".key"
+#endif
 
 /* NV file header magic and version */
 #define FWTPM_NV_MAGIC     0x66775450  /* "fwTP" */

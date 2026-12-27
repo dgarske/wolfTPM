@@ -65,6 +65,7 @@ make
 | `--enable-fwtpm-only` | Build only `fwtpm_server` (no client library, examples, or tests) |
 | `--enable-swtpm` | Use SWTPM TCP socket transport (ports 2321 and 2322) |
 | `--enable-fwtpm-nv-appendonly` | Append-only NV journal for write-once flash ports (off by default) |
+| `--with-fwtpm-nv-key-file=PATH` | NV journal integrity key file of `fwtpm_server`, `FWTPM_NV_KEY_FILE` (default `fwtpm_nv.bin.key`, beside the journal; CMake `WOLFTPM_FWTPM_NV_KEY_FILE`) |
 | `--enable-pqc` (the fwTPM build promotes it to `--enable-v185`) | TPM 2.0 v1.85 post-quantum support (see [Post-Quantum Support](post-quantum.md)) |
 | `--enable-spdm` | SPDM responder (with `--enable-tcg` or `--enable-psk`; see [SPDM Responder](spdm.md)) |
 | `--enable-fuzz` | Fuzzing build |
@@ -145,6 +146,7 @@ All macros are compile-time overridable (for example `-DFWTPM_MAX_OBJECTS=8`).
 | `FWTPM_CMD_PORT` | 2321 | Default TCP command port |
 | `FWTPM_PLAT_PORT` | 2322 | Default TCP platform port |
 | `FWTPM_NV_FILE` | `"fwtpm_nv.bin"` | Default NV storage file path |
+| `FWTPM_NV_KEY_FILE` | `FWTPM_NV_FILE ".key"` | Integrity key file of the `FWTPM_NV_FILE` journal (`--with-fwtpm-nv-key-file`) |
 | `FWTPM_NV_MAX_WRITE_ALIGN` | 64 | Max append-only program granule in bytes (upper bound on a HAL's `writeAlign`); sizes the pending-granule buffer when `WOLFTPM_FWTPM_NV_APPEND_ONLY` is set |
 | `FWTPM_PCR_BANKS` | 2 | Number of PCR banks (SHA-256 and SHA-384) |
 | `FWTPM_PCR_SIZE` | 100 | Bytes of one PCR over all banks, each bank at its digest size (not overridable) |

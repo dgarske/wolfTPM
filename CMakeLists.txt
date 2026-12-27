@@ -43,6 +43,8 @@ set(WOLFTPM_FWTPM_NV_APPEND_ONLY "no" CACHE STRING
     "Enable append-only NV journal for write-once flash fwTPM ports (default: disabled)")
 set_property(CACHE WOLFTPM_FWTPM_NV_APPEND_ONLY
     PROPERTY STRINGS "yes;no")
+set(WOLFTPM_FWTPM_NV_KEY_FILE "" CACHE STRING
+    "fwtpm_server NV journal integrity key file (default: fwtpm_nv.bin.key)")
 
 # TPM 2.0 v1.85 and post-quantum (ML-DSA, ML-KEM), as in configure.ac
 set(WOLFTPM_V185 "detect" CACHE STRING
@@ -757,6 +759,10 @@ if(WOLFTPM_FWTPM)
     if(WOLFTPM_FWTPM_NV_APPEND_ONLY)
         target_compile_definitions(fwtpm_server PRIVATE "WOLFTPM_FWTPM_NV_APPEND_ONLY")
     endif()
+    if(WOLFTPM_FWTPM_NV_KEY_FILE)
+        target_compile_definitions(fwtpm_server PRIVATE
+            "FWTPM_NV_KEY_FILE=\"${WOLFTPM_FWTPM_NV_KEY_FILE}\"")
+    endif()
     target_link_libraries(fwtpm_server PRIVATE wolftpm_wolfssl_dep)
     target_include_directories(fwtpm_server PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
@@ -784,6 +790,7 @@ if(WOLFTPM_FWTPM)
         "WOLFTPM_FWTPM"
         "WOLFTPM_FWTPM_UNIT_TEST"
         "FWTPM_NV_FILE=\"fwtpm_test_nv.bin\""
+        "FWTPM_NV_KEY_FILE=\"fwtpm_test_nv.key\""
     )
     if(WOLFTPM_FWTPM_NV_APPEND_ONLY)
         target_compile_definitions(fwtpm_unit_test PRIVATE "WOLFTPM_FWTPM_NV_APPEND_ONLY")

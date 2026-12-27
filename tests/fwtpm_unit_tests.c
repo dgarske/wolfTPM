@@ -17363,8 +17363,8 @@ static void test_fwtpm_nv_key_file_unusable(void)
     FWTPM_CTX ctx;
     int keyFd;
     int fd;
-    const char* keyPath = FWTPM_NV_FILE ".key";
-    const char* keyAside = FWTPM_NV_FILE ".key.aside";
+    const char* keyPath = FWTPM_NV_KEY_FILE;
+    const char* keyAside = FWTPM_NV_KEY_FILE ".aside";
     byte seed[FWTPM_SEED_SIZE];
     int snapSz;
     static byte snap[FWTPM_NV_MAX_SIZE];
@@ -17441,6 +17441,41 @@ static void test_fwtpm_nv_key_file_unusable(void)
     (void)remove(keyPath);
     TPM2_ForceZero(seed, sizeof(seed));
     fwtpm_pass("NV key file unusable:", 0);
+}
+
+/* The FWTPM_NV_FILE journal keeps its key in FWTPM_NV_KEY_FILE, and a journal
+ * sealed with it does not load without it */
+static void test_fwtpm_nv_key_file_path(void)
+{
+    FWTPM_CTX ctx;
+    struct stat st;
+    const char* sibling = FWTPM_NV_FILE ".key";
+
+    (void)remove(FWTPM_NV_FILE);
+    (void)remove(FWTPM_NV_KEY_FILE);
+    (void)remove(sibling);
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    AssertIntEQ(FWTPM_NV_Save(&ctx), TPM_RC_SUCCESS);
+    FWTPM_Cleanup(&ctx);
+
+    AssertIntEQ(stat(FWTPM_NV_KEY_FILE, &st), 0);
+    AssertTrue(S_ISREG(st.st_mode));
+    AssertIntEQ((int)(st.st_mode & 0777), 0600);
+    AssertIntEQ((int)st.st_size, 32);
+    if (XSTRCMP(FWTPM_NV_KEY_FILE, sibling) != 0) {
+        AssertIntNE(stat(sibling, &st), 0);
+    }
+
+    AssertIntEQ(remove(FWTPM_NV_KEY_FILE), 0);
+#ifndef FWTPM_NV_FILE_NO_ATOMIC
+    /* an in-place build replaces the journal with a new state instead */
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntNE(FWTPM_Init(&ctx), TPM_RC_SUCCESS);
+#endif
+
+    (void)remove(FWTPM_NV_FILE);
+    fwtpm_pass("NV key file path:", 0);
 }
 #endif /* !NO_FILESYSTEM && !_WIN32 */
 
@@ -29065,9 +29100,9 @@ static void test_fwtpm_nv_seed_records_required(void)
  * The fault hook stops the backend before a chosen step, the context is
  * dropped with the backend still stopped, and a new context is started on the
  * files as the cut left them. */
-#define PL_KEY_FILE      FWTPM_NV_FILE ".key"
+#define PL_KEY_FILE      FWTPM_NV_KEY_FILE
 #define PL_NEW_FILE      FWTPM_NV_FILE ".new"
-#define PL_KEY_NEW_FILE  FWTPM_NV_FILE ".key.new"
+#define PL_KEY_NEW_FILE  FWTPM_NV_KEY_FILE ".new"
 #define PL_KEY_MAX       64
 #define PL_NV_INDEX      0x01500020
 #define PL_PERSISTENT    0x81000020
@@ -48694,6 +48729,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_nv_integrity_key_capacity();
 #if !defined(NO_FILESYSTEM) && !defined(_WIN32)
     test_fwtpm_nv_key_file_unusable();
+    test_fwtpm_nv_key_file_path();
 #endif
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && defined(WOLFTPM_SMALL_STACK)
     test_fwtpm_nv_journal_mac_alloc_failure();
