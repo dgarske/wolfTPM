@@ -12296,6 +12296,70 @@ static void test_fwtpm_create_attributes_parameter(void)
     fwtpm_pass("Create attributes parameter number:", 0);
 }
 
+/* Create or CreateLoaded under parentH of a storage key of the type of
+ * FW_TEST_CREATE_ALG, with the nameAlg and AES keyBits given */
+static TPM_RC SendCreateStorageChild(FWTPM_CTX* ctx, UINT32 cc,
+    UINT32 parentH, UINT32 attributes, UINT16 nameAlg, UINT16 keyBits)
+{
+    /* header | parentHandle | authorization area | inSensitive */
+    const int pubStart = TPM2_HEADER_SIZE + 4 + 13 + 6;
+    int cmdSz = BuildCreatePrimaryCmdEx(gCmd, FW_TEST_CREATE_ALG,
+        attributes);
+    int rspSize = 0;
+
+    PutU32BE(gCmd + 6, cc);
+    PutU32BE(gCmd + 10, parentH);
+    /* size | type | nameAlg | objectAttributes | authPolicy | symmetric */
+    PutU16BE(gCmd + pubStart + 4, nameAlg);
+    PutU16BE(gCmd + pubStart + 14, keyBits);
+    if (cc == TPM_CC_CreateLoaded) {
+        /* no outsideInfo or creationPCR */
+        cmdSz -= 6;
+        PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    }
+    FWTPM_ProcessCommand(ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    if (GetRspRC(gRsp) == TPM_RC_SUCCESS && cc == TPM_CC_CreateLoaded) {
+        FlushHandle(ctx, GetU32BE(gRsp + TPM2_HEADER_SIZE));
+        return TPM_RC_SUCCESS;
+    }
+    return GetRspRC(gRsp);
+}
+
+/* A restricted decryption key with fixedParent SET has the nameAlg and the
+ * symmetric definition of its parent (Part 1 Sec.25.2.3) */
+static void test_fwtpm_create_storage_child_matches_parent(void)
+{
+    static const UINT32 cc[] = { TPM_CC_Create, TPM_CC_CreateLoaded };
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|restricted|
+     * decrypt */
+    const UINT32 fixedAttrs = 0x00030072;
+    FWTPM_CTX ctx;
+    UINT32 parentH;
+    int i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    parentH = CreatePrimaryHelper(&ctx, FW_TEST_CREATE_ALG);
+    AssertIntNE(parentH, 0);
+
+    for (i = 0; i < (int)(sizeof(cc) / sizeof(cc[0])); i++) {
+        AssertIntEQ(SendCreateStorageChild(&ctx, cc[i], parentH, fixedAttrs,
+            TPM_ALG_SHA384, 128), TPM_RC_HASH | TPM_RC_P | TPM_RC_2);
+        AssertIntEQ(SendCreateStorageChild(&ctx, cc[i], parentH, fixedAttrs,
+            TPM_ALG_SHA256, 256), TPM_RC_SYMMETRIC | TPM_RC_P | TPM_RC_2);
+        AssertIntEQ(SendCreateStorageChild(&ctx, cc[i], parentH, fixedAttrs,
+            TPM_ALG_SHA256, 128), TPM_RC_SUCCESS);
+        /* A storage key that may move to another parent has its own
+         * (sensitiveDataOrigin|userWithAuth|restricted|decrypt) */
+        AssertIntEQ(SendCreateStorageChild(&ctx, cc[i], parentH, 0x00030060,
+            TPM_ALG_SHA256, 256), TPM_RC_SUCCESS);
+    }
+
+    FlushHandle(&ctx, parentH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Create storage child matches its parent:", 0);
+}
+
 /* CreatePrimary for an HMAC key that the TPM generates, with dataSz octets
  * of sensitive data. The key of the new object is copied to key. */
 static TPM_RC CreatePrimaryHmacData(FWTPM_CTX* ctx, const byte* data,
@@ -48632,6 +48696,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_create_keyedhash_key_size();
     test_fwtpm_create_auth_size();
     test_fwtpm_create_attributes_parameter();
+    test_fwtpm_create_storage_child_matches_parent();
     test_fwtpm_create_primary_data_derivation();
 #ifndef NO_AES
     test_fwtpm_create_symcipher_caller_key();

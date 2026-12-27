@@ -4127,6 +4127,27 @@ static TPM_RC FwValidateCreateAttributes(const TPMT_PUBLIC* pub,
         return TPM_RC_ATTRIBUTES | TPM_RC_P | TPM_RC_2;
     }
 #endif
+    /* A storage key that stays with its parent has the nameAlg and the
+     * symmetric definition of the parent (Part 1 Sec.25.2.3). Each of these
+     * types has the symmetric definition as its first parameter. */
+    if (parent != NULL && fixedParent && restricted && decrypt &&
+            (pub->type == TPM_ALG_RSA || pub->type == TPM_ALG_ECC ||
+        #ifdef WOLFTPM_MLKEM
+             pub->type == TPM_ALG_MLKEM ||
+        #endif
+             pub->type == TPM_ALG_SYMCIPHER)) {
+        if (pub->nameAlg != parent->pub.nameAlg) {
+            return TPM_RC_HASH | TPM_RC_P | TPM_RC_2;
+        }
+        if (pub->parameters.asymDetail.symmetric.algorithm !=
+                parent->pub.parameters.asymDetail.symmetric.algorithm ||
+            pub->parameters.asymDetail.symmetric.keyBits.sym !=
+                parent->pub.parameters.asymDetail.symmetric.keyBits.sym ||
+            pub->parameters.asymDetail.symmetric.mode.sym !=
+                parent->pub.parameters.asymDetail.symmetric.mode.sym) {
+            return TPM_RC_SYMMETRIC | TPM_RC_P | TPM_RC_2;
+        }
+    }
     return FwValidateObjectAttributes(pub, parent);
 }
 
