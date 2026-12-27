@@ -12312,7 +12312,7 @@ static TPM_RC FwCmd_Sign(FWTPM_CTX* ctx, TPM2_Packet* cmd,
      *   - Restricted signing keys REQUIRE a valid ticket.
      *   - For any key, if a ticket is supplied, it must verify. */
     if (rc == 0) {
-        ticketSupplied = (ticketHier != TPM_RH_NULL && vdSz > 0);
+        ticketSupplied = (vdSz > 0);
         if ((obj->pub.objectAttributes & TPMA_OBJECT_restricted) &&
                 !ticketSupplied) {
             rc = TPM_RC_TICKET | TPM_RC_P | TPM_RC_3;
@@ -24508,9 +24508,9 @@ static TPM_RC FwCmd_SignDigest(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
         rc = FwParamRead(cmd, TPM_RC_2);
     }
     if (rc == 0) {
-        /* Parse validation (TPMT_TK_HASHCHECK). For unrestricted keys the
-         * ticket is informational; for restricted keys it is verified
-         * below per Part 3 Sec.20.7.1. */
+        /* Parse validation (TPMT_TK_HASHCHECK). A restricted key needs a
+         * ticket, and any non-empty ticket is verified below per Part 3
+         * Sec.20.7.1. */
         validationTag = FwGetU16(cmd);
         validationHier = FwGetU32(cmd);
         validationDigestSz = FwGetU16(cmd);
@@ -24532,7 +24532,7 @@ static TPM_RC FwCmd_SignDigest(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
     /* Part 2 Sec.10.6.4: TPMT_TK_HASHCHECK MUST carry tag = TPM_ST_HASHCHECK
      * regardless of restricted/unrestricted key status. Reject malformed
      * tags universally with TPM_RC_TAG so the wire format is enforced even
-     * when the ticket is otherwise informational. */
+     * when the ticket is empty. */
     if (rc == 0 && validationTag != TPM_ST_HASHCHECK) {
         rc = TPM_RC_TAG;
     }
@@ -24542,8 +24542,10 @@ static TPM_RC FwCmd_SignDigest(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
      * hash op over a message that did not begin with TPM_GENERATED_VALUE.
      * Verify the ticket HMAC = HMAC(proof(ticket.hierarchy),
      * TPM_ST_HASHCHECK || digest) per Part 2 Sec.10.6.5 Eq (5). NULL ticket
-     * (hierarchy=RH_NULL or empty hmac) is insufficient. */
-    if (rc == 0 && (obj->pub.objectAttributes & TPMA_OBJECT_restricted)) {
+     * (hierarchy=RH_NULL or empty hmac) is insufficient. A ticket given for
+     * any other key is verified as well. */
+    if (rc == 0 && ((obj->pub.objectAttributes & TPMA_OBJECT_restricted) ||
+            validationDigestSz != 0)) {
         if (validationHier == TPM_RH_NULL || validationDigestSz == 0) {
             rc = TPM_RC_TICKET;
         }
@@ -24569,9 +24571,12 @@ static TPM_RC FwCmd_SignDigest(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
                 digest->buffer, digest->size,
                 NULL, 0,
                 expectedHmac, &expectedHmacSz);
+            if (rc != 0) {
+                rc = TPM_RC_TICKET;
+            }
             /* Constant-time compare to avoid the timing channel that
              * XMEMCMP introduces. Match FwCmd_PolicyAuthorize/Sign/etc. */
-            if (rc == 0) {
+            else {
                 int diff = (validationDigestSz != (UINT16)expectedHmacSz);
                 diff |= TPM2_ConstantCompare(expectedHmac, validationDigest,
                             expectedHmacSz);

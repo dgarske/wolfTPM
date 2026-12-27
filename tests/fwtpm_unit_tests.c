@@ -47476,7 +47476,10 @@ static TPM_RC SendCreatePrimaryEcc(FWTPM_CTX* ctx, UINT16 nameAlg,
 static void test_fwtpm_sign_ticket_codes(void)
 {
     FWTPM_CTX ctx;
-    byte p[64];
+    byte p[96];
+#ifdef WOLFTPM_MLDSA_SIGN
+    byte q[96];
+#endif
     UINT32 keyH;
     int pos, tagPos;
 
@@ -47501,6 +47504,25 @@ static void test_fwtpm_sign_ticket_codes(void)
     PutU16BE(p + tagPos, TPM_ST_VERIFIED);
     AssertIntEQ(SendHandleParams(&ctx, TPM_CC_Sign, &keyH, 1, 1, NULL, 0, p,
         pos), TPM_RC_TAG | TPM_RC_P | TPM_RC_3);
+    /* a NULL ticket that is not empty is checked, and fails */
+    PutU16BE(p + tagPos, TPM_ST_HASHCHECK);
+    PutU16BE(p + tagPos + 6, 32);
+    memset(p + tagPos + 8, 0x5A, 32);
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_Sign, &keyH, 1, 1, NULL, 0, p,
+        pos + 32), TPM_RC_TICKET | TPM_RC_P | TPM_RC_3);
+#ifdef WOLFTPM_MLDSA_SIGN
+    /* SignDigest takes an empty context, the digest and the ticket */
+    PutU16BE(q, 0);
+    memcpy(q + 2, p, 34);
+    memcpy(q + 36, p + tagPos, 8 + 32);
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_SignDigest, &keyH, 1, 1, NULL,
+        0, q, 36 + 8 + 32), TPM_RC_TICKET);
+    /* so is a ticket of an unknown hierarchy */
+    PutU32BE(q + 38, 0x40000099);
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_SignDigest, &keyH, 1, 1, NULL,
+        0, q, 36 + 8 + 32), TPM_RC_TICKET);
+#endif
+    PutU16BE(p + tagPos + 6, 0);
     FlushHandle(&ctx, keyH);
 
     /* the same key, restricted */
