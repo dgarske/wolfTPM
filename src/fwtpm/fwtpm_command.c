@@ -1750,6 +1750,9 @@ static TPM_RC FwCmd_Startup(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
                 }
             }
             XMEMSET(ctx->pcrDigest, 0, sizeof(ctx->pcrDigest));
+            if (!stateShutdown) {
+                ctx->pcrUpdateCounter = 0;
+            }
             /* A staged TPM2_PCR_Allocate takes effect here, and only here */
             if (ctx->pcrAllocPending) {
                 ctx->pcrAllocatedBanks = ctx->pcrAllocatedBanksPending;

@@ -39635,6 +39635,51 @@ static TPM_RC SendShutdown(FWTPM_CTX* ctx, UINT16 shutdownType)
     return GetRspRC(gRsp);
 }
 
+/* Platform power cycle in the same context, then Startup(startupType). */
+static int fwtpm_test_power_cycle(FWTPM_CTX* ctx, UINT16 startupType)
+{
+    int rc, rspSize, cmdSz;
+
+    ctx->powerOn = 0;
+    ctx->wasStarted = 0;
+    rc = FWTPM_Clock_PowerOn(ctx);
+    if (rc != 0) return rc;
+    ctx->powerOn = 1;
+
+    cmdSz = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 12, TPM_CC_Startup);
+    PutU16BE(gCmd + cmdSz, startupType); cmdSz += 2;
+    PutU32BE(gCmd + 2, (UINT32)cmdSz);
+    rspSize = 0;
+    rc = FWTPM_ProcessCommand(ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    if (rc != 0) return rc;
+    return (int)GetRspRC(gRsp);
+}
+
+/* Part 3 Section 9.3: TPM Reset zeroes pcrUpdateCounter, TPM Restart keeps
+ * it. */
+static void test_fwtpm_pcr_update_counter_reset(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 count;
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    AssertIntEQ(SendPcrExtendLoc(&ctx, FW_TEST_PCR, 0), TPM_RC_SUCCESS);
+    AssertIntEQ(SendPcrExtendLoc(&ctx, FW_TEST_PCR, 0), TPM_RC_SUCCESS);
+    count = ctx.pcrUpdateCounter;
+    AssertIntNE(count, 0);
+
+    AssertIntEQ(SendShutdown(&ctx, TPM_SU_STATE), TPM_RC_SUCCESS);
+    AssertIntEQ(fwtpm_test_power_cycle(&ctx, TPM_SU_CLEAR), TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.pcrUpdateCounter, count);
+
+    AssertIntEQ(fwtpm_test_power_cycle(&ctx, TPM_SU_CLEAR), TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.pcrUpdateCounter, 0);
+
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("PCR update counter cleared by TPM Reset:", 0);
+}
+
 #if defined(WOLFTPM_FWTPM_NV_APPEND_ONLY) && !defined(FWTPM_NO_NV)
 static TPM_RC SendStartupType(FWTPM_CTX* ctx, UINT16 startupType)
 {
@@ -48738,6 +48783,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_incremental_selftest_truncated_returns_cmd_size();
     test_fwtpm_gettestresult_needs_test_then_success();
     test_fwtpm_pcr_auth_startup_clear();
+    test_fwtpm_pcr_update_counter_reset();
     test_fwtpm_shutdown_state_after_pcr_allocate();
     test_fwtpm_nv_null_primary_at_capacity();
     test_fwtpm_nv_append_shutdown();
