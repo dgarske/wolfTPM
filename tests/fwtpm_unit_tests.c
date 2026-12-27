@@ -1149,6 +1149,36 @@ static void test_fwtpm_getcap_algorithms(void)
     fwtpm_pass("GetCapability(ALGS):", 0);
 }
 
+#if !defined(NO_AES) && !defined(FWTPM_NO_SYM_ENCRYPT)
+/* EncryptDecrypt runs AES-CBC and AES-ECB, so TPM_CAP_ALGS lists them */
+static void test_fwtpm_getcap_sym_modes(void)
+{
+    FWTPM_CTX ctx;
+    int i, cmdSz, rspSize;
+    const UINT16 modes[2] = { TPM_ALG_CBC, TPM_ALG_ECB };
+
+    XMEMSET(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), TPM_RC_SUCCESS);
+    for (i = 0; i < 2; i++) {
+        cmdSz = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0,
+            TPM_CC_GetCapability);
+        PutU32BE(gCmd + cmdSz, TPM_CAP_ALGS); cmdSz += 4;
+        PutU32BE(gCmd + cmdSz, modes[i]); cmdSz += 4;
+        PutU32BE(gCmd + cmdSz, 1); cmdSz += 4;
+        PutU32BE(gCmd + 2, (UINT32)cmdSz);
+        rspSize = 0;
+        FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+        AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+        AssertIntEQ(GetU32BE(gRsp + TPM2_HEADER_SIZE + 5), 1);
+        AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE + 9), modes[i]);
+        AssertIntEQ(GetU32BE(gRsp + TPM2_HEADER_SIZE + 11),
+            TPMA_ALGORITHM_symmetric | TPMA_ALGORITHM_encrypting);
+    }
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("GetCapability(ALGS) symmetric modes:", 0);
+}
+#endif
+
 /* TPM_PT_MAX_DIGEST must cover the largest advertised hash (SHA-512). */
 static void test_fwtpm_getcap_max_digest(void)
 {
@@ -48434,6 +48464,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
 
     /* GetCapability */
     test_fwtpm_getcap_algorithms();
+#if !defined(NO_AES) && !defined(FWTPM_NO_SYM_ENCRYPT)
+    test_fwtpm_getcap_sym_modes();
+#endif
     test_fwtpm_getcap_commands();
     test_fwtpm_getcap_max_digest();
     test_fwtpm_getcap_commands_tpma();

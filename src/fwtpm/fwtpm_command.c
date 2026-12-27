@@ -2641,6 +2641,12 @@ static TPM_RC FwCmd_GetCapability(FWTPM_CTX* ctx, TPM2_Packet* cmd,
                 { TPM_ALG_CFB, TPMA_ALGORITHM_symmetric |
                     TPMA_ALGORITHM_encrypting },
             #endif
+            #if !defined(NO_AES) && !defined(FWTPM_NO_SYM_ENCRYPT)
+                { TPM_ALG_CBC, TPMA_ALGORITHM_symmetric |
+                    TPMA_ALGORITHM_encrypting },
+                { TPM_ALG_ECB, TPMA_ALGORITHM_symmetric |
+                    TPMA_ALGORITHM_encrypting },
+            #endif
                 { TPM_ALG_KEYEDHASH, TPMA_ALGORITHM_hash |
                     TPMA_ALGORITHM_object | TPMA_ALGORITHM_signing |
                     TPMA_ALGORITHM_encrypting },
