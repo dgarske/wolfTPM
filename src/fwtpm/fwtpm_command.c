@@ -22728,6 +22728,11 @@ static TPM_RC FwCmd_ZGen_2Phase(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0 && ctx->ecEphemeralKeySz == 0) {
         rc = TPM_RC_VALUE; /* no ephemeral key available */
     }
+    /* an ephemeral key of another curve is not one for this counter */
+    if (rc == 0 && ctx->ecEphemeralCurve !=
+            keyA->pub.parameters.eccDetail.curveID) {
+        rc = TPM_RC_VALUE | TPM_RC_P | TPM_RC_4;
+    }
 
     wcCurve = (rc == 0) ?
         FwGetWcCurveId(keyA->pub.parameters.eccDetail.curveID) : -1;

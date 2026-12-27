@@ -22690,6 +22690,65 @@ static void test_fwtpm_ecc_point_outer_size(void)
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("ECC point size in ECDH_ZGen and ZGen_2Phase:", 0);
 }
+
+#ifndef FWTPM_NO_ZGEN_2PHASE
+/* ZGen_2Phase does not use an ephemeral key of a curve other than that of
+ * keyA, and leaves it for a later call */
+static void test_fwtpm_zgen_2phase_ephemeral_curve(void)
+{
+    FWTPM_CTX ctx;
+    ecc_key ours, peer;
+    UINT32 keyH = 0;
+    byte x[32], y[32], d[32], px[32], py[32];
+    word32 xSz = 32, ySz = 32, dSz = 32, pxSz = 32, pySz = 32;
+    int pos, rspSize = 0;
+
+    if (wc_ecc_get_curve_idx(ECC_SECP384R1) < 0) {
+        return;
+    }
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    AssertIntEQ(wc_ecc_init(&ours), 0);
+    AssertIntEQ(wc_ecc_make_key_ex(&ctx.rng, 32, &ours, ECC_SECP256R1), 0);
+    PRIVATE_KEY_UNLOCK();
+    AssertIntEQ(wc_ecc_export_private_raw(&ours, x, &xSz, y, &ySz, d, &dSz),
+        0);
+    PRIVATE_KEY_LOCK();
+    AssertIntEQ(wc_ecc_init(&peer), 0);
+    AssertIntEQ(wc_ecc_make_key_ex(&ctx.rng, 32, &peer, ECC_SECP256R1), 0);
+    AssertIntEQ(wc_ecc_export_public_raw(&peer, px, &pxSz, py, &pySz), 0);
+    AssertIntEQ(xSz + ySz + dSz + pxSz + pySz, 5 * 32);
+
+    /* userWithAuth | decrypt, on P-256 */
+    AssertIntEQ(SendLoadExternalEcc(&ctx, 0x00020040, x, 32, y, 32, d, 32,
+        &keyH), TPM_RC_SUCCESS);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_EC_Ephemeral);
+    PutU16BE(gCmd + pos, TPM_ECC_NIST_P384); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_ZGen_2Phase);
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    pos = AppendEccPoint32(gCmd, pos, 4 + 32 + 32, px, py);
+    pos = AppendEccPoint32(gCmd, pos, 4 + 32 + 32, px, py);
+    PutU16BE(gCmd + pos, TPM_ALG_ECDH); pos += 2;
+    PutU16BE(gCmd + pos, ctx.ecEphemeralCounter); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_VALUE | TPM_RC_P | TPM_RC_4);
+    AssertIntNE(ctx.ecEphemeralKeySz, 0);
+
+    wc_ecc_free(&ours);
+    wc_ecc_free(&peer);
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("ZGen_2Phase ephemeral key of another curve:", 0);
+}
+#endif /* !FWTPM_NO_ZGEN_2PHASE */
 #endif /* !FWTPM_NO_ECDH */
 #endif /* HAVE_ECC */
 
@@ -48722,6 +48781,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #if defined(HAVE_ECC) && !defined(FWTPM_NO_ECDH)
     test_fwtpm_ecc_unpadded_values();
     test_fwtpm_ecc_point_outer_size();
+#ifndef FWTPM_NO_ZGEN_2PHASE
+    test_fwtpm_zgen_2phase_ephemeral_curve();
+#endif
 #endif
 #ifdef HAVE_ECC
     test_fwtpm_ecc_private_binding();
