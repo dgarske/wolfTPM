@@ -38628,6 +38628,15 @@ static void test_fwtpm_command_audit(void)
     AssertIntGT(pos, 0);
     AssertIntEQ(GetU32BE(gRsp + pos + 4), 2);
 
+    /* TPM2_Clear zeroes the counter (Part 1 Section 32) and keeps the list */
+    AssertIntEQ(SendSimpleSessionCmd(&ctx, TPM_CC_Clear, TPM_RH_LOCKOUT),
+        TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.auditCounter, 0);
+    rc = fwtpm_test_cycle(&ctx, TPM_SU_CLEAR, TPM_SU_CLEAR);
+    AssertIntEQ(rc, TPM_RC_SUCCESS);
+    AssertIntEQ(ctx.auditCounter, 0);
+    AssertIntEQ(fwtpm_get_audit_cmds(&ctx, ccs, 8), 2);
+
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("Command audit list, counter and digest:", 0);
 }

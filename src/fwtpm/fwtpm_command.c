@@ -8230,6 +8230,10 @@ static TPM_RC FwCmd_Clear(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
             TPM2_ForceZero(ctx->lockoutAuth.buffer,
                 sizeof(ctx->lockoutAuth.buffer));
             ctx->lockoutAuth.size = 0;
+        #ifndef FWTPM_NO_AUDIT
+            /* Clear resets the audit counter (Part 1 Section 32) */
+            ctx->auditCounter = 0;
+        #endif
         #ifndef FWTPM_NO_DA
             /* Clear resets the DA state to defaults (Part 3 Sec.24.6) */
             ctx->daFailedTries = 0;
