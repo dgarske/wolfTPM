@@ -24361,6 +24361,40 @@ static void test_fwtpm_duplicate_rewrap_import(void)
     fwtpm_pass("Duplicate/Rewrap/Import inner wrap:", 0);
 }
 
+/* The new parent of Duplicate is a storage key (Part 3 Sec.13.1.1) */
+static void test_fwtpm_duplicate_storage_parent(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 storeH, signH, objH;
+    int cmdSz, rspSize = 0;
+#ifdef HAVE_ECC
+    TPM_ALG_ID parentAlg = TPM_ALG_ECC;
+#else
+    TPM_ALG_ID parentAlg = TPM_ALG_RSA;
+#endif
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    storeH = CreatePrimaryHelper(&ctx, parentAlg);
+    AssertIntNE(storeH, 0);
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|noDA|sign */
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, parentAlg, 0x00040472);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    signH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    objH = DupCreateObject(&ctx, TPM_ALG_KEYEDHASH, DUP_ATTR_HMAC, &gDup);
+    AssertIntEQ(DupSend(&ctx, objH, signH, gDupInnerKey, 16, TPM_ALG_AES,
+        128, &gDup), TPM_RC_TYPE | TPM_RC_H | TPM_RC_2);
+    AssertIntEQ(DupSend(&ctx, objH, storeH, gDupInnerKey, 16, TPM_ALG_AES,
+        128, &gDup), TPM_RC_SUCCESS);
+    FlushHandle(&ctx, objH);
+    FlushHandle(&ctx, signH);
+    FlushHandle(&ctx, storeH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Duplicate storage parent:", 0);
+}
+
 /* The size and attribute rules of Part 3 Sec.13.1 and Sec.13.3 for the
  * inner wrap key, and the integrity checks of both wraps. */
 static void test_fwtpm_duplicate_import_rejections(void)
@@ -49086,6 +49120,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_create_seed_value();
     test_fwtpm_create_primary_seed_value();
     test_fwtpm_duplicate_rewrap_import();
+    test_fwtpm_duplicate_storage_parent();
     test_fwtpm_duplicate_import_rejections();
     test_fwtpm_import_known_duplicate();
     test_fwtpm_import_empty_keyedhash_auth();

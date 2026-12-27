@@ -5332,6 +5332,21 @@ static int FwObjectIsParent(const FWTPM_Object* obj, int derivation)
         (derivation || obj->pub.type != TPM_ALG_KEYEDHASH);
 }
 
+/* A storage key in the sense of Part 1 Sec.25.2.3: an asymmetric restricted
+ * decryption key. It may be public only, as a Duplicate target. */
+static int FwObjectIsStorage(const FWTPM_Object* obj)
+{
+    return TPM2_GetHashDigestSize(obj->pub.nameAlg) > 0 &&
+        (obj->pub.objectAttributes & TPMA_OBJECT_restricted) != 0 &&
+        (obj->pub.objectAttributes & TPMA_OBJECT_decrypt) != 0 &&
+        (obj->pub.objectAttributes & TPMA_OBJECT_sign) == 0 &&
+        (obj->pub.type == TPM_ALG_RSA ||
+    #ifdef WOLFTPM_MLKEM
+         obj->pub.type == TPM_ALG_MLKEM ||
+    #endif
+         obj->pub.type == TPM_ALG_ECC);
+}
+
 /** \brief Find a loaded object by handle (transient or persistent). */
 static FWTPM_Object* FwFindObject(FWTPM_CTX* ctx, TPM_HANDLE handle)
 {
@@ -11477,6 +11492,9 @@ static TPM_RC FwCmd_Duplicate(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         newParent = FwFindObject(ctx, newParentHandle);
         if (newParent == NULL) {
             rc = TPM_RC_HANDLE;
+        }
+        else if (!FwObjectIsStorage(newParent)) {
+            rc = TPM_RC_TYPE | TPM_RC_H | TPM_RC_2;
         }
     }
 
