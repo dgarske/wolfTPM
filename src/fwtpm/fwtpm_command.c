@@ -5066,8 +5066,6 @@ static TPM_RC FwCmd_PCR_SetAuthValue(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     return rc;
 }
 
-#if !defined(FWTPM_NO_CLOCK) || !defined(FWTPM_NO_POLICY) || \
-    !defined(FWTPM_NO_ATTESTATION)
 /* Time restarts at each platform power-on (Part 2 Sec.10.10.6). */
 static UINT64 FwTimeMs(FWTPM_CTX* ctx)
 {
@@ -5076,6 +5074,17 @@ static UINT64 FwTimeMs(FWTPM_CTX* ctx)
     }
     return 0;
 }
+
+/* Changes each time Time restarts (timeEpoch, Part 3 Sec.23.3). A saved
+ * session cannot outlive ctxProtectKey, which is new for every FWTPM_Init,
+ * so a count of power-ons in this context is enough. */
+static UINT32 FwTimeEpoch(const FWTPM_CTX* ctx)
+{
+    return ctx->timeEpochCount;
+}
+
+#if !defined(FWTPM_NO_CLOCK) || !defined(FWTPM_NO_POLICY) || \
+    !defined(FWTPM_NO_ATTESTATION)
 
 /* clockInfo.safe is NO with no clock HAL registered: Clock does not advance
  * then, so a value that was reported can be reported again. */
@@ -8094,11 +8103,6 @@ static TPM_RC FwCmd_Clear(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
     byte newOwnerSeed[FWTPM_SEED_SIZE];
     byte newTimeEpoch[FWTPM_SEED_SIZE];
     int ci;
-#ifndef FWTPM_NO_POLICY
-    UINT64 oldClock;
-    UINT64 newClock;
-    int si;
-#endif
 
     if (cmdSize < TPM2_HEADER_SIZE + 4) {
         rc = TPM_RC_COMMAND_SIZE;
@@ -8197,9 +8201,6 @@ static TPM_RC FwCmd_Clear(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
             ctx->lockoutPolicyAlg = TPM_ALG_NULL;
 
             TPM2_ForceZero(ctx->pcrAuth, sizeof(ctx->pcrAuth));
-        #ifndef FWTPM_NO_POLICY
-            oldClock = FWTPM_Clock_GetMs(ctx);
-        #endif
             if (ctx->clockHal.get_ms != NULL) {
                 ctx->clockOffset = 0 -
                     ctx->clockHal.get_ms(ctx->clockHal.ctx);
@@ -8212,27 +8213,6 @@ static TPM_RC FwCmd_Clear(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
             ctx->clockSafe = 1;
             ctx->resetCount = 0;
             ctx->restartCount = 0;
-        #ifndef FWTPM_NO_POLICY
-            newClock = FWTPM_Clock_GetMs(ctx);
-            for (si = 0; si < FWTPM_MAX_SESSIONS; si++) {
-                FWTPM_Session* sess = &ctx->sessions[si];
-                if (!sess->used ||
-                        (sess->sessionType != TPM_SE_POLICY &&
-                         sess->sessionType != TPM_SE_TRIAL)) {
-                    continue;
-                }
-                if (sess->timeout != 0) {
-                    if (sess->timeout < oldClock) {
-                        FwResetPolicyData(sess);
-                    }
-                    else {
-                        sess->timeout = newClock +
-                            (sess->timeout - oldClock);
-                    }
-                }
-                sess->startTime = newClock;
-            }
-        #endif
 
             /* Reset disableClear per spec */
             ctx->disableClear = 0;
@@ -15193,7 +15173,8 @@ static TPM_RC FwCmd_StartAuthSession(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         if (sessionType == TPM_SE_POLICY || sessionType == TPM_SE_TRIAL) {
             sess->policyDigest.size = nonceSize;
             XMEMSET(sess->policyDigest.buffer, 0, nonceSize);
-            sess->startTime = FWTPM_Clock_GetMs(ctx);
+            sess->startTime = FwTimeMs(ctx);
+            sess->timeEpoch = FwTimeEpoch(ctx);
         }
     }
 
@@ -16207,9 +16188,9 @@ static TPM_RC FwCmd_PolicySecret(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
 
     if (rc == 0 && sess->sessionType == TPM_SE_POLICY && expiration != 0) {
-        now = FWTPM_Clock_GetMs(ctx);
+        now = FwTimeMs(ctx);
         authTimeout = FwPolicyAuthTimeout(sess, expiration, nonceTpmSz, now);
-        if (authTimeout < now) {
+        if (authTimeout < now || sess->timeEpoch != FwTimeEpoch(ctx)) {
             rc = TPM_RC_EXPIRED | TPM_RC_P | TPM_RC_4;
         }
     }
@@ -16982,9 +16963,9 @@ static TPM_RC FwCmd_PolicySigned(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
 
     if (rc == 0 && sess->sessionType == TPM_SE_POLICY && expiration != 0) {
-        now = FWTPM_Clock_GetMs(ctx);
+        now = FwTimeMs(ctx);
         authTimeout = FwPolicyAuthTimeout(sess, expiration, nonceTpmSz, now);
-        if (authTimeout < now) {
+        if (authTimeout < now || sess->timeEpoch != FwTimeEpoch(ctx)) {
             rc = TPM_RC_EXPIRED | TPM_RC_P | TPM_RC_4;
         }
     }
@@ -18672,8 +18653,8 @@ static TPM_RC FwCmd_PolicyTicket(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     }
 
     /* A timeout of zero is an authorization that does not expire. */
-    if (rc == 0 && authTimeout != 0 &&
-            authTimeout < FWTPM_Clock_GetMs(ctx)) {
+    if (rc == 0 && authTimeout != 0 && (authTimeout < FwTimeMs(ctx) ||
+            sess->timeEpoch != FwTimeEpoch(ctx))) {
         rc = TPM_RC_EXPIRED | TPM_RC_P | TPM_RC_1;
     }
 
@@ -26641,8 +26622,8 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                 return TPM_RC_SUCCESS;
             }
 
-            if (pSess->timeout != 0 &&
-                    pSess->timeout < FWTPM_Clock_GetMs(ctx)) {
+            if (pSess->timeout != 0 && (pSess->timeout < FwTimeMs(ctx) ||
+                    pSess->timeEpoch != FwTimeEpoch(ctx))) {
                 *rspSize = FwBuildErrorResponse(rspBuf, rspCap,
                     TPM_ST_NO_SESSIONS, FwRcAddIndex(TPM_RC_EXPIRED,
                         TPM_RC_S | (TPM_RC)(TPM_RC_1 * (pj + 1))));
@@ -27623,7 +27604,8 @@ static int FwProcessCommand(FWTPM_CTX* ctx,
                         FwResetPolicyData(sess);
                     }
                 #endif
-                    sess->startTime = FWTPM_Clock_GetMs(ctx);
+                    sess->startTime = FwTimeMs(ctx);
+                    sess->timeEpoch = FwTimeEpoch(ctx);
                 }
             }
         }

@@ -19242,7 +19242,7 @@ static void test_fwtpm_clear(void)
 #ifndef FWTPM_NO_POLICY
     FWTPM_Session* policySess = NULL;
     UINT32 policySessHandle;
-    int i;
+    int i, pos, rspSize = 0;
 #endif
     int ticketBeforeSz = 0;
     int ticketAfterSz = 0;
@@ -19260,12 +19260,8 @@ static void test_fwtpm_clear(void)
         }
     }
     AssertNotNull(policySess);
-    policySess->startTime = 1000;
-    policySess->timeout = 2000;
-    policySess->commandCode = TPM_CC_Clear;
-    /* Clear must not make an already-expired policy usable again when it
-     * resets Clock. */
-    ctx.clockOffset = 10000;
+    /* Time and its epoch carry on through Clear */
+    policySess->timeout = 1000;
 #endif
     XMEMCPY(ownerSeed, ctx.ownerSeed, sizeof(ownerSeed));
     XMEMCPY(endorsementSeed, ctx.endorsementSeed, sizeof(endorsementSeed));
@@ -19279,10 +19275,26 @@ static void test_fwtpm_clear(void)
 #ifndef FWTPM_NO_POLICY
     AssertIntEQ(policySess->used, 1);
     AssertIntEQ(policySess->handle, policySessHandle);
-    AssertIntEQ((int)policySess->timeout, 0);
-    AssertIntEQ(policySess->commandCode, 0);
     AssertIntEQ(SendPolicyCmd(&ctx, TPM_CC_PolicyGetDigest,
         policySessHandle), TPM_RC_SUCCESS);
+    ctx.ownerPolicy = policySess->policyDigest;
+    ctx.ownerPolicyAlg = TPM_ALG_SHA256;
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_HierarchyChangeAuth);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    pos = AppendAuth(gCmd, pos, policySessHandle,
+        TPMA_SESSION_continueSession, NULL, 0);
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_SetPrimaryPolicy);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_NULL); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
 #endif
     AssertIntNE(XMEMCMP(ctx.ownerSeed, ownerSeed, sizeof(ownerSeed)), 0);
     AssertIntEQ(XMEMCMP(ctx.endorsementSeed, endorsementSeed,
@@ -43574,6 +43586,104 @@ static void test_fwtpm_policysecret_ticket(void)
     fwtpm_pass("PolicySecret expiration and ticket:", 0);
 }
 
+/* Policy timeouts are measured against Time, not Clock (Part 1 Sec.17.7.11),
+ * and do not carry over to a new timeEpoch (Part 3 Sec.23.3). */
+static void test_fwtpm_policy_timeout_uses_time(void)
+{
+    FWTPM_CTX ctx;
+    FWTPM_Session* sess;
+    UINT32 sessH;
+    int pos, rspSize;
+#if !defined(FWTPM_NO_NV) && !defined(FWTPM_NO_CONTEXT)
+    byte blob[256 + sizeof(FWTPM_Session)];
+    int blobSz;
+#endif
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+    gMockClockMs = 100000;
+    AssertIntEQ(FWTPM_Clock_SetHAL(&ctx, mock_clock_get_ms, NULL), 0);
+    /* Clock runs two hours ahead of Time */
+    ctx.clockOffset += 7200000;
+
+    /* an absolute expiration is a Time in seconds */
+    sess = StartPolicySecretSession(&ctx, TPM_SE_POLICY);
+    AssertIntEQ(SendPolicySecretExp(&ctx, sess->handle, NULL, 0, 160),
+        TPM_RC_SUCCESS);
+    FlushHandle(&ctx, sess->handle);
+
+    /* a timeout relative to the session start ignores Clock changes */
+    sess = StartPolicySecretSession(&ctx, TPM_SE_POLICY);
+    sessH = sess->handle;
+    AssertIntEQ(SendPolicySecretExp(&ctx, sessH, sess->nonceTPM.buffer,
+        sess->nonceTPM.size, 60), TPM_RC_SUCCESS);
+    ctx.ownerPolicy = sess->policyDigest;
+    ctx.ownerPolicyAlg = TPM_ALG_SHA256;
+    ctx.clockOffset += 7200000;
+    pos = BuildOwnerChangeAuthSessCmd(sessH, TPMA_SESSION_continueSession,
+        NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    FlushHandle(&ctx, sessH);
+
+#if !defined(FWTPM_NO_NV) && !defined(FWTPM_NO_CONTEXT)
+    /* a saved session with a timeout expires once Time restarts */
+    sess = StartPolicySecretSession(&ctx, TPM_SE_POLICY);
+    sessH = sess->handle;
+    AssertIntEQ(SendPolicySecretExp(&ctx, sessH, sess->nonceTPM.buffer,
+        sess->nonceTPM.size, 60), TPM_RC_SUCCESS);
+    ctx.ownerPolicy = sess->policyDigest;
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_ContextSave);
+    PutU32BE(gCmd + pos, sessH); pos += 4;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    blobSz = rspSize - TPM2_HEADER_SIZE;
+    AssertTrue(blobSz > 0 && blobSz <= (int)sizeof(blob));
+    memcpy(blob, gRsp + TPM2_HEADER_SIZE, blobSz);
+
+    AssertIntEQ(SendShutdown(&ctx, TPM_SU_STATE), TPM_RC_SUCCESS);
+    ctx.powerOn = 0;
+    ctx.wasStarted = 0;
+    AssertIntEQ(FWTPM_Clock_PowerOn(&ctx), TPM_RC_SUCCESS);
+    ctx.powerOn = 1;
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_Startup);
+    PutU16BE(gCmd + pos, TPM_SU_STATE); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_ContextLoad);
+    memcpy(gCmd + pos, blob, blobSz); pos += blobSz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    AssertIntEQ(GetU32BE(gRsp + TPM2_HEADER_SIZE), sessH);
+    pos = BuildOwnerChangeAuthSessCmd(sessH, TPMA_SESSION_continueSession,
+        NULL, 0);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_EXPIRED | TPM_RC_S | TPM_RC_1);
+    FlushHandle(&ctx, sessH);
+#endif
+
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_SetPrimaryPolicy);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_NULL); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Policy timeouts use Time and timeEpoch:", 0);
+}
+
 #ifndef FWTPM_NO_HASH_CMDS
 /* A sequence object has no nameAlg, so its Name is the Empty Buffer and it
  * can be the bind entity of a session or the authHandle of PolicySecret. */
@@ -49385,6 +49495,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_policysecret_trial_nonce_entity();
     test_fwtpm_policyticket_trial();
     test_fwtpm_policysecret_ticket();
+    test_fwtpm_policy_timeout_uses_time();
 #ifndef FWTPM_NO_HASH_CMDS
     test_fwtpm_sequence_entity_name();
 #endif

@@ -694,6 +694,7 @@ int FWTPM_Clock_PowerOn(FWTPM_CTX* ctx)
      * wrap is intended, as in ClockSet. */
     ctx->clockOffset = ctx->clockNvValue - halNow;
     ctx->timeBaseMs = halNow;
+    ctx->timeEpochCount++;
 #ifndef FWTPM_NO_NV
     ctx->clockSafe = ctx->nvOrderly && ctx->clockSafe;
 #else
