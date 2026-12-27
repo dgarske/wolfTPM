@@ -33212,6 +33212,10 @@ static void test_fwtpm_privkey_pool_journal_hal(void)
 #if !defined(NO_RSA) && defined(WOLFSSL_KEY_GEN)
 /* PlFillBase has one persistent object of its own */
 #define PR_KEYS  ((FWTPM_MAX_PERSISTENT < 9) ? FWTPM_MAX_PERSISTENT - 1 : 8)
+/* the tests load under the keys at three handles, and the pool holds the
+ * primes, one whole key and the 32-byte key of PlFillBase */
+#define PR_POOL_FITS  (PR_KEYS >= 3 && FWTPM_PRIVKEY_POOL_SIZE >= \
+    (PR_KEYS - 1) * (MAX_RSA_KEY_BYTES / 2) + FWTPM_MAX_PRIVKEY_DER + 32)
 
 /* An RSA 2048 storage key as two private keys that differ in d: [0] is the
  * one its prime p gives, [1] has d modulo lcm(p-1, q-1). Each has a child. */
@@ -33498,10 +33502,7 @@ static void test_fwtpm_persistent_rsa_prime(void)
     FWTPM_Object* obj;
     word32 avail;
 
-    /* the tests load under the keys at three handles, and the pool holds
-     * the primes, one whole key and the 32-byte key of PlFillBase */
-    if (PR_KEYS < 3 || FWTPM_PRIVKEY_POOL_SIZE < (PR_KEYS - 1) *
-            (MAX_RSA_KEY_BYTES / 2) + FWTPM_MAX_PRIVKEY_DER + 32) {
+    if (!PR_POOL_FITS) {
         printf("Test fwTPM: %-6s %-42s Skipped\n", "",
             "Persistent RSA key as one prime:");
         return;
@@ -33670,11 +33671,12 @@ static void test_fwtpm_persistent_rsa_alloc_failure(void)
     UINT32 h;
     int n, rc;
 
-    if (PR_KEYS < 3) {
+    if (!PR_POOL_FITS) {
         printf("Test fwTPM: %-6s %-42s Skipped\n", "",
             "Persistent RSA key allocation failure:");
         return;
     }
+    PrMakeKeys();
     PrMakeBase(RN_F_KEY | RN_F_HOOKS, 0);
     RnArm(NULL, 0);
     AssertIntEQ(RnStart(ctx, 1), 0);
