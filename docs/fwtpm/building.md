@@ -83,6 +83,7 @@ make
 | `FWTPM_NV_COMPAT_4_2` | `--enable-compat42` (CMake `WOLFTPM_COMPAT_4_2=yes`), or manually; off by default. NV state and private blobs that wolfTPM 4.2.0 reads, see [below](#compatibility-with-wolftpm-420) |
 | `FWTPM_NV_FILE_NO_ATOMIC` | Manually (`CFLAGS=-DFWTPM_NV_FILE_NO_ATOMIC`); off by default. Writes the NV journal file in place instead of replacing it atomically (see [HAL and Porting](hal-and-porting.md#power-loss)) |
 | `FWTPM_NV_PATH_MAX` | Manually (`CFLAGS=-DFWTPM_NV_PATH_MAX=n`); default 256. Longest path of the NV journal file with its terminator, when the file is replaced atomically (see [HAL and Porting](hal-and-porting.md#power-loss)) |
+| `FWTPM_STATE_RESUME_REQUIRES_COUNTER` | Manually (`CFLAGS=-DFWTPM_STATE_RESUME_REQUIRES_COUNTER`); off by default. Refuses `TPM2_Startup(TPM_SU_STATE)` unless the NV HAL has a rollback counter and an integrity key (see [HAL and Porting](hal-and-porting.md#rollback-counter)) |
 
 No vendor commands are registered by default. Define `WOLFTPM_FWTPM_TCG_TEST` to compile in the optional `TPM2_Vendor_TCG_Test` (`0x20000000`) echo command.
 

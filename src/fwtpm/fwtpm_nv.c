@@ -5103,6 +5103,11 @@ int FWTPM_NV_Init(FWTPM_CTX* ctx)
     }
     /* A format 4 journal was loaded and none written: convert it */
     else if (rc == TPM_RC_SUCCESS && ctx->nvMigrate && !ctx->nvFmt5) {
+    #ifdef FWTPM_STATE_RESUME_REQUIRES_COUNTER
+        /* No generation of a format 4 journal was checked against the
+         * counter, so it does not resume */
+        ctx->shutdownStateSaved = 0;
+    #endif
         rc = FwNv5Migrate(ctx);
     }
     ctx->nvMigrate = 0;

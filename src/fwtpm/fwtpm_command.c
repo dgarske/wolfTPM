@@ -1678,6 +1678,22 @@ static TPM_RC FwCmd_Startup(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
             rc = TPM_RC_VALUE | TPM_RC_P | TPM_RC_1;
         }
     }
+#ifdef FWTPM_STATE_RESUME_REQUIRES_COUNTER
+    /* A saved journal put back on the NV media would resume with its old
+     * PCRs. Without a rollback counter and a key to seal the generation it
+     * checks, require a Startup(CLEAR), which resets the PCRs. */
+    if (rc == 0 && startupType == TPM_SU_STATE) {
+    #ifdef FWTPM_NV_FORMAT4
+        rc = TPM_RC_VALUE | TPM_RC_P | TPM_RC_1;
+    #else
+        if (ctx->nvHal.read_counter == NULL ||
+                ctx->nvHal.advance_counter == NULL ||
+                ctx->nvHal.get_integrity_key == NULL) {
+            rc = TPM_RC_VALUE | TPM_RC_P | TPM_RC_1;
+        }
+    #endif
+    }
+#endif
 
     if (rc == 0) {
     #ifndef FWTPM_NO_DA

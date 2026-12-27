@@ -32793,6 +32793,75 @@ static void test_fwtpm_nv_rollback_counter(void)
 #endif
 }
 
+/* Send Startup or Shutdown of su and return the response code */
+static int RnSu(FWTPM_CTX* ctx, UINT32 cc, UINT16 su)
+{
+    int rc;
+    int rspSize = 0;
+    int cmdSz;
+
+    cmdSz = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 12, cc);
+    PutU16BE(gCmd + cmdSz, su);
+    cmdSz += 2;
+    rc = FWTPM_ProcessCommand(ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    if (rc == 0) {
+        rc = (int)GetRspRC(gRsp);
+    }
+    return rc;
+}
+
+/* Someone who can write the NV media can put an older journal back, so with
+ * FWTPM_STATE_RESUME_REQUIRES_COUNTER only a format 5 journal kept with a key
+ * and a rollback counter resumes with Startup(STATE), and a format 4 journal
+ * converted at the start does not; Startup(CLEAR) still works */
+static void test_fwtpm_startup_state_counter(void)
+{
+    static const int flags[] = {
+        RN_F_KEY, RN_F_COUNTER, RN_F_KEY | RN_F_COUNTER,
+        RN_F_KEY | RN_F_COUNTER
+    };
+    FWTPM_CTX* ctx = &gPlRun;
+    int i;
+    int expect;
+    int resumes;
+    int fmt4;
+
+    for (i = 0; i < (int)(sizeof(flags) / sizeof(flags[0])); i++) {
+        memset(&gRn, 0, sizeof(gRn));
+        /* the last journal is written in format 4 */
+        fmt4 = (i == (int)(sizeof(flags) / sizeof(flags[0])) - 1);
+        gRn.flags = flags[i];
+        memset(gRn.img, 0xFF, sizeof(gRn.img));
+        gRnCounter = 0;
+        gRnCounterFail = 0;
+        FWTPM_NV_TestFormat4(fmt4);
+        AssertIntEQ(RnStart(ctx, 1), 0);
+        AssertIntEQ(RnSu(ctx, TPM_CC_Shutdown, TPM_SU_STATE), TPM_RC_SUCCESS);
+        AssertIntEQ(FWTPM_Cleanup(ctx), 0);
+        FWTPM_NV_TestFormat4(0);
+
+        AssertIntEQ(RnStart(ctx, 0), 0);
+        resumes = 1;
+    #ifdef FWTPM_STATE_RESUME_REQUIRES_COUNTER
+        #ifdef FWTPM_NV_FORMAT4
+        resumes = 0;
+        #else
+        resumes = (flags[i] == (RN_F_KEY | RN_F_COUNTER) && !fmt4);
+        #endif
+    #endif
+        expect = resumes ? TPM_RC_SUCCESS :
+            (TPM_RC_VALUE | TPM_RC_P | TPM_RC_1);
+        AssertIntEQ(RnSu(ctx, TPM_CC_Startup, TPM_SU_STATE), expect);
+        if (!resumes) {
+            AssertIntEQ(ctx->wasStarted, 0);
+            AssertIntEQ(RnSu(ctx, TPM_CC_Startup, TPM_SU_CLEAR),
+                TPM_RC_SUCCESS);
+        }
+        AssertIntEQ(FWTPM_Cleanup(ctx), 0);
+    }
+    fwtpm_pass("Startup(STATE) and the rollback counter:", 0);
+}
+
 #ifndef FWTPM_NV_FORMAT4
 /* An image that a conversion wrote behind a format 4 journal */
 static void RnRefuseStaged(int flags, word32 align)
@@ -47887,6 +47956,10 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #endif
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && !defined(_WIN32) && \
     !defined(FWTPM_NO_NV)
+    if (argc == 2 && XSTRCMP(argv[1], "startup-state-counter") == 0) {
+        test_fwtpm_startup_state_counter();
+        return 0;
+    }
     if (argc == 2 && XSTRCMP(argv[1], "nv-hal") == 0) {
         test_fwtpm_nv_format5_layout();
         test_fwtpm_nv_rollback_counter();
@@ -48955,6 +49028,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #if defined(WOLFTPM_FWTPM_UNIT_TEST) && !defined(_WIN32)
     test_fwtpm_nv_format5_layout();
     test_fwtpm_nv_rollback_counter();
+    test_fwtpm_startup_state_counter();
     test_fwtpm_nv_format5_refused();
     test_fwtpm_nv_hal_power_cut();
     test_fwtpm_nv_format4_migration();

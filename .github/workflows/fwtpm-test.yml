@@ -756,6 +756,20 @@ jobs:
             wolfssl_config: --enable-wolftpm --enable-pkcallbacks --enable-keygen
             extra_cflags: -O2 -DFWTPM_NV_FORMAT4
 
+          # Startup(STATE) only with an NV rollback counter. The rest of the
+          # suite resumes on the file backend, which has none.
+          - name: state-resume-requires-counter
+            wolftpm_config: --enable-fwtpm --enable-swtpm
+            wolfssl_config: --enable-wolftpm --enable-pkcallbacks --enable-keygen
+            extra_cflags: -DFWTPM_STATE_RESUME_REQUIRES_COUNTER
+            unit_args: startup-state-counter
+
+          - name: state-resume-requires-counter-format4
+            wolftpm_config: --enable-fwtpm --enable-swtpm
+            wolfssl_config: --enable-wolftpm --enable-pkcallbacks --enable-keygen
+            extra_cflags: -DFWTPM_STATE_RESUME_REQUIRES_COUNTER -DFWTPM_NV_FORMAT4
+            unit_args: startup-state-counter
+
           # Both pools at their largest size: a journal with more NV data
           # than the default pool holds loads.
           - name: full-pools
@@ -797,7 +811,7 @@ jobs:
           make -j"$(nproc)" tests/fwtpm_unit.test
 
       - name: Run fwTPM handler tests
-        run: ./tests/fwtpm_unit.test
+        run: ./tests/fwtpm_unit.test ${{ matrix.unit_args }}
 
       - name: Verify weak pre-hash compatibility mode
         if: matrix.name == 'weak-mldsa-prehash'
