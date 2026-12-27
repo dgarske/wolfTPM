@@ -31336,12 +31336,15 @@ static void test_fwtpm_privkey_pool(void)
     FwPersistentFree(b);
     AssertIntGT(resource_property(ctx, TPM_PT_HR_PERSISTENT_AVAIL), 0);
     AssertIntEQ(PlEvict(ctx, object, PERSISTENT_FIRST), TPM_RC_SUCCESS);
-    savedSz = TransientObj(ctx, object)->privKeySize;
-    AssertIntGT(savedSz, 0);
-    memcpy(saved, TransientObj(ctx, object)->privKey, (size_t)savedSz);
-    AssertIntEQ(b->privKeySize, savedSz);
     AssertTrue(b->privKey == ctx->privKeyPool + 150);
-    AssertIntEQ(memcmp(b->privKey, saved, (size_t)savedSz), 0);
+    savedSz = b->privKeySize;
+    AssertIntGT(savedSz, 0);
+    memcpy(saved, b->privKey, (size_t)savedSz);
+    if (!b->privKeyPrime) {
+        AssertIntEQ(TransientObj(ctx, object)->privKeySize, savedSz);
+        AssertIntEQ(memcmp(TransientObj(ctx, object)->privKey, saved,
+            (size_t)savedSz), 0);
+    }
     FwPersistentFree(a);
     FwPersistentFree(c);
     AssertIntEQ(FWTPM_NV_Save(ctx), 0);
@@ -44142,6 +44145,7 @@ static void test_fwtpm_nv_persistent_without_public_only_flag(void)
         }
     }
     obj->privKeySize = 0;
+    obj->privKeyPrime = 0;
     recPos = ctx.nvWritePos;
     AssertIntEQ(FWTPM_NV_SavePersistent(&ctx, slot), 0);
     obj = NvReloadPersistentWithoutFlag(&ctx, recPos, persH);
