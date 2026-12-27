@@ -11295,6 +11295,9 @@ static TPM_RC FwCmd_Import(FWTPM_CTX* ctx, TPM2_Packet* cmd,
             importedAuth.buffer[importedAuth.size - 1] == 0) {
         importedAuth.size--;
     }
+    if (rc == 0 && (int)importedAuth.size > objDigestSz) {
+        rc = TPM_RC_SIZE | TPM_RC_P | TPM_RC_3;
+    }
 
     /* Wrap private for output, bound to the imported object's Name */
     if (rc == 0) {

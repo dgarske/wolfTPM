@@ -24881,6 +24881,53 @@ static void test_fwtpm_import_load_attributes(void)
     fwtpm_pass("Import and Load attribute rules:", 0);
 }
 
+/* An imported authValue is no larger than the nameAlg digest, apart from
+ * trailing zeros (Part 2 Sec.12.3.2.4) */
+static void test_fwtpm_import_auth_size(void)
+{
+    FWTPM_CTX ctx;
+    UINT32 parentH;
+    byte seedValue[WC_SHA256_DIGEST_SIZE];
+    byte* p;
+    int i;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+#ifdef HAVE_ECC
+    parentH = CreatePrimaryHelper(&ctx, TPM_ALG_ECC);
+#else
+    parentH = CreatePrimaryHelper(&ctx, TPM_ALG_RSA);
+#endif
+    AssertIntNE(parentH, 0);
+
+    /* userWithAuth, holding the seedValue of DupBuildEmptySealed */
+    DupBuildEmptySealed(&gDup, 0x00000040, NULL, 0);
+    memset(seedValue, 0x33, sizeof(seedValue));
+    for (i = 0; i < 2; i++) {
+        /* sensitiveType | authValue | seedValue | sensitive */
+        p = gDup.dup + 2;
+        PutU16BE(p, TPM_ALG_KEYEDHASH); p += 2;
+        PutU16BE(p, WC_SHA256_DIGEST_SIZE + 16); p += 2;
+        memset(p, 0x55, WC_SHA256_DIGEST_SIZE + 16);
+        if (i == 1) {
+            memset(p + WC_SHA256_DIGEST_SIZE, 0, 16);
+        }
+        p += WC_SHA256_DIGEST_SIZE + 16;
+        PutU16BE(p, sizeof(seedValue)); p += 2;
+        memcpy(p, seedValue, sizeof(seedValue)); p += sizeof(seedValue);
+        PutU16BE(p, 0); p += 2;
+        gDup.dupSz = (UINT16)(p - gDup.dup);
+        PutU16BE(gDup.dup, (UINT16)(gDup.dupSz - 2));
+        AssertIntEQ(DupImport(&ctx, parentH, NULL, 0, TPM_ALG_NULL, 0, &gDup),
+            (i == 0) ? (TPM_RC)(TPM_RC_SIZE | TPM_RC_P | TPM_RC_3) :
+            (TPM_RC)TPM_RC_SUCCESS);
+    }
+
+    FlushHandle(&ctx, parentH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Import authValue size:", 0);
+}
+
 #if defined(HAVE_ECC) || (!defined(NO_RSA) && defined(WOLFSSL_KEY_GEN))
 /* The sensitive area of an imported asymmetric key has the type of its
  * public area and a private value (Part 2 Sec.12.3.2.4) */
@@ -49043,6 +49090,7 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_import_known_duplicate();
     test_fwtpm_import_empty_keyedhash_auth();
     test_fwtpm_import_load_attributes();
+    test_fwtpm_import_auth_size();
 #if defined(HAVE_ECC) || (!defined(NO_RSA) && defined(WOLFSSL_KEY_GEN))
     test_fwtpm_import_asym_sensitive();
 #endif
