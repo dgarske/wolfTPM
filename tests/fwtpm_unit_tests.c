@@ -22394,8 +22394,6 @@ static void test_fwtpm_loadexternal_keyedhash(void)
     fwtpm_pass("LoadExternal KEYEDHASH sensitive area:", 0);
 }
 
-#if !defined(WOLFTPM_MLKEM) || !defined(WOLFTPM_MLDSA) || \
-    !defined(HAVE_ECC) || defined(NO_AES) || defined(NO_RSA)
 /* LoadExternal of the TPMT_PUBLIC in area with no sensitive area */
 static TPM_RC SendLoadExternalArea(FWTPM_CTX* ctx, const byte* area,
     UINT16 areaSz, UINT32 hierarchy, UINT32* handle)
@@ -22415,6 +22413,8 @@ static TPM_RC SendLoadExternalArea(FWTPM_CTX* ctx, const byte* area,
     return GetRspRC(gRsp);
 }
 
+#if !defined(WOLFTPM_MLKEM) || !defined(WOLFTPM_MLDSA) || \
+    !defined(HAVE_ECC) || defined(NO_AES) || defined(NO_RSA)
 /* A public area of a type this build does not have is refused */
 static void test_fwtpm_loadexternal_unbuilt_type(void)
 {
@@ -22496,6 +22496,105 @@ static void test_fwtpm_loadexternal_unbuilt_type(void)
     fwtpm_pass("LoadExternal of an unbuilt type:", 0);
 }
 #endif /* !WOLFTPM_MLKEM || !WOLFTPM_MLDSA || !HAVE_ECC || NO_AES... */
+
+#ifdef HAVE_ECC
+/* LoadExternal takes a public area with nameAlg TPM_ALG_NULL, and the Name
+ * of the object is the Empty Buffer (Part 3 Sec.12.3.1) */
+static void test_fwtpm_loadexternal_null_name_alg(void)
+{
+    FWTPM_CTX ctx;
+    byte pub[sizeof(TPM2B_PUBLIC)];
+#ifndef FWTPM_NO_CONTEXT
+    byte saved[sizeof(TPMS_CONTEXT)];
+    int ctxSz;
+#endif
+    UINT32 primaryH, keyH = 0;
+    int cmdSz, pubSz, pos, rspSize = 0;
+    byte digest[WC_SHA256_DIGEST_SIZE];
+    byte sig[sizeof(TPMT_SIGNATURE)];
+    int sigSz;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+    /* fixedTPM|fixedParent|sensitiveDataOrigin|userWithAuth|noDA|sign */
+    cmdSz = BuildCreatePrimaryCmdEx(gCmd, TPM_ALG_ECC, 0x00040472);
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    primaryH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    /* objectHandle | parameterSize | outPublic */
+    pubSz = GetU16BE(gRsp + TPM2_HEADER_SIZE + 8);
+    AssertIntLE(pubSz, (int)sizeof(pub));
+    memcpy(pub, gRsp + TPM2_HEADER_SIZE + 10, (size_t)pubSz);
+    memset(digest, 0x5C, sizeof(digest));
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_Sign);
+    PutU32BE(gCmd + pos, primaryH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, sizeof(digest)); pos += 2;
+    memcpy(gCmd + pos, digest, sizeof(digest)); pos += sizeof(digest);
+    PutU16BE(gCmd + pos, TPM_ALG_ECDSA); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ALG_SHA256); pos += 2;
+    PutU16BE(gCmd + pos, TPM_ST_HASHCHECK); pos += 2;
+    PutU32BE(gCmd + pos, TPM_RH_NULL); pos += 4;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    /* parameterSize | signature */
+    sigSz = (int)GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    AssertIntLE(sigSz, (int)sizeof(sig));
+    memcpy(sig, gRsp + TPM2_HEADER_SIZE + 4, (size_t)sigSz);
+    FlushHandle(&ctx, primaryH);
+    PutU16BE(pub + 2, TPM_ALG_NULL); /* nameAlg */
+
+    AssertIntEQ(SendLoadExternalArea(&ctx, pub, (UINT16)pubSz, TPM_RH_NULL,
+        &keyH), TPM_RC_SUCCESS);
+    /* objectHandle | name */
+    AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE + 4), 0);
+    AssertIntEQ(TransientObj(&ctx, keyH)->name.size, 0);
+    FlushHandle(&ctx, keyH);
+
+    /* Without a Name the key gets a NULL Ticket, whatever its hierarchy */
+    AssertIntEQ(SendLoadExternalArea(&ctx, pub, (UINT16)pubSz, TPM_RH_OWNER,
+        &keyH), TPM_RC_SUCCESS);
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_VerifySignature);
+    PutU32BE(gCmd + pos, keyH); pos += 4;
+    PutU16BE(gCmd + pos, sizeof(digest)); pos += 2;
+    memcpy(gCmd + pos, digest, sizeof(digest)); pos += sizeof(digest);
+    memcpy(gCmd + pos, sig, (size_t)sigSz); pos += sigSz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    /* tag | hierarchy | digest */
+    AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE), TPM_ST_VERIFIED);
+    AssertIntEQ(GetU32BE(gRsp + TPM2_HEADER_SIZE + 2), TPM_RH_NULL);
+    AssertIntEQ(GetU16BE(gRsp + TPM2_HEADER_SIZE + 6), 0);
+
+#ifndef FWTPM_NO_CONTEXT
+    BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 14, TPM_CC_ContextSave);
+    PutU32BE(gCmd + 10, keyH);
+    FWTPM_ProcessCommand(&ctx, gCmd, 14, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    ctxSz = rspSize - TPM2_HEADER_SIZE;
+    AssertIntLE(ctxSz, (int)sizeof(saved));
+    memcpy(saved, gRsp + TPM2_HEADER_SIZE, (size_t)ctxSz);
+    FlushHandle(&ctx, keyH);
+    pos = BuildCmdHeader(gCmd, TPM_ST_NO_SESSIONS, 0, TPM_CC_ContextLoad);
+    memcpy(gCmd + pos, saved, (size_t)ctxSz); pos += ctxSz;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+    AssertIntEQ(TransientObj(&ctx, keyH)->name.size, 0);
+#else
+    (void)pos;
+#endif
+
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("LoadExternal with nameAlg TPM_ALG_NULL:", 0);
+}
+#endif /* HAVE_ECC */
 
 #ifdef HAVE_ECC
 /* LoadExternal of a P-256 key, public only when d is NULL. sensType is the
@@ -48664,6 +48763,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
 #if !defined(WOLFTPM_MLKEM) || !defined(WOLFTPM_MLDSA) || \
     !defined(HAVE_ECC) || defined(NO_AES) || defined(NO_RSA)
     test_fwtpm_loadexternal_unbuilt_type();
+#endif
+#ifdef HAVE_ECC
+    test_fwtpm_loadexternal_null_name_alg();
 #endif
     test_fwtpm_load_private_seed_value();
     test_fwtpm_wrap_private_max_sensitive();

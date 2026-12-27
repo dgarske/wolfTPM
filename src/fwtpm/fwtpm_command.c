@@ -7559,7 +7559,13 @@ static TPM_RC FwRestoreObjectContext(FWTPM_CTX* ctx, byte* plain,
             (privateSz == 0);
         obj->ancestorStClear = (flagPos != 0) &&
             ((plain[flagPos] & 0x02) != 0);
-        rc = FwComputePublicName(&obj->pub, &obj->name);
+        /* An object loaded with nameAlg TPM_ALG_NULL has an empty Name */
+        if (obj->pub.nameAlg == TPM_ALG_NULL) {
+            obj->name.size = 0;
+        }
+        else {
+            rc = FwComputePublicName(&obj->pub, &obj->name);
+        }
         if (rc != 0) {
             FwFreeObject(obj);
         }
@@ -10482,7 +10488,12 @@ static TPM_RC FwCmd_LoadExternal(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         obj->hierarchy = (hierarchy != 0) ? hierarchy : (UINT32)TPM_RH_NULL;
     }
 
-    if (rc == 0) {
+    /* With nameAlg TPM_ALG_NULL the Name is the Empty Buffer
+     * (Part 3 Sec.12.3.1) */
+    if (rc == 0 && inPublic->publicArea.nameAlg == TPM_ALG_NULL) {
+        obj->name.size = 0;
+    }
+    else if (rc == 0) {
         rc = FwComputeObjectName(obj);
     }
     if (rc == 0) {
@@ -12477,6 +12488,10 @@ static TPM_RC FwCmd_VerifySignature(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         byte ticketData[TPM_MAX_DIGEST_SIZE + sizeof(TPM2B_NAME)];
         int ticketDataSz = 0;
 
+        /* A key without a Name gets a NULL Ticket (Part 3 Sec.20.1.1) */
+        if (obj->pub.nameAlg == TPM_ALG_NULL) {
+            ticketHier = TPM_RH_NULL;
+        }
         if (obj->name.size == 0) {
             FwComputeObjectName(obj);
         }
@@ -24374,6 +24389,9 @@ static TPM_RC FwCmd_VerifySequenceComplete(FWTPM_CTX* ctx, TPM2_Packet* cmd,
          * keyName, and Eq (5) requires the HMAC use that hierarchy's
          * proofValue. Pull the value captured at object load/create time. */
         ticketHier = seq->ticketHierarchy;
+        if (keyObj->pub.nameAlg == TPM_ALG_NULL) {
+            ticketHier = TPM_RH_NULL;
+        }
 
         if (keyObj->name.size == 0) {
             FwComputeObjectName(keyObj);
@@ -24888,6 +24906,9 @@ static TPM_RC FwCmd_VerifyDigestSignature(FWTPM_CTX* ctx, TPM2_Packet* cmd,
          * metadata) under that hierarchy's proofValue, where metadata
          * for DIGEST_VERIFIED is the 2-byte sigHashAlg
          * (TPMU_TK_VERIFIED_META). */
+        if (obj->pub.nameAlg == TPM_ALG_NULL) {
+            ticketHier = TPM_RH_NULL;
+        }
         if (obj->name.size == 0) {
             FwComputeObjectName(obj);
         }
