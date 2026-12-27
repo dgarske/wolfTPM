@@ -18213,13 +18213,15 @@ static void test_fwtpm_nv_certify_digest_mode(void)
     memset(&ctx, 0, sizeof(ctx));
     AssertIntEQ(fwtpm_test_startup(&ctx), 0);
 
-    /* Create primary signing key (use existing helper - the FwTPM signer
-     * does not enforce sign attribute, so a restricted-decrypt key suffices
-     * to exercise the attest-tag path under test). */
+    /* Create primary signing key */
 #ifdef HAVE_ECC
     keyH = CreatePrimaryEccSignHelper(&ctx); /* attestation needs a sign key */
 #else
-    keyH = CreatePrimaryHelper(&ctx, TPM_ALG_RSA);
+    cmdSz = BuildRsa2048SignPrimary(gCmd, TPM_ALG_RSASSA, TPM_ALG_SHA256);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, cmdSz, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
 #endif
     AssertIntNE(keyH, 0);
 
