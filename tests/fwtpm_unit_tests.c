@@ -14396,7 +14396,7 @@ static void test_fwtpm_policy_nv_trial_no_validation(void)
     FWTPM_CTX ctx;
     UINT32 nvIdx = 0x01500A07;
     UINT32 sessH, polH;
-    int cmdSz, rspSize;
+    int cmdSz, rspSize, pos;
 
     memset(&ctx, 0, sizeof(ctx));
     AssertIntEQ(fwtpm_test_startup(&ctx), 0);
@@ -14416,6 +14416,20 @@ static void test_fwtpm_policy_nv_trial_no_validation(void)
         0, 0), TPM_RC_SUCCESS);
     AssertIntEQ(SendPolicyNvCmd(&ctx, TPM_CC_PolicyNV, nvIdx, sessH, 2, 8),
         TPM_RC_SUCCESS);
+
+    /* An undefined TPM_EO fails to unmarshal, so even a trial rejects it */
+    pos = BuildCmdHeader(gCmd, TPM_ST_SESSIONS, 0, TPM_CC_PolicyNV);
+    PutU32BE(gCmd + pos, TPM_RH_OWNER); pos += 4;
+    PutU32BE(gCmd + pos, nvIdx); pos += 4;
+    PutU32BE(gCmd + pos, sessH); pos += 4;
+    pos = AppendPwAuth(gCmd, pos, NULL, 0);
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, 0); pos += 2;
+    PutU16BE(gCmd + pos, TPM_EO_BITCLEAR + 1); pos += 2;
+    PutU32BE(gCmd + 2, (UINT32)pos);
+    rspSize = 0;
+    FWTPM_ProcessCommand(&ctx, gCmd, pos, gRsp, &rspSize, 0);
+    AssertIntEQ(GetRspRC(gRsp), TPM_RC_VALUE | TPM_RC_P | TPM_RC_3);
 
     /* A policy session checks the index state, then the offset and the
      * operand against the index size */

@@ -17235,6 +17235,9 @@ static TPM_RC FwCmd_PolicyNV(FWTPM_CTX* ctx, TPM2_Packet* cmd,
     if (rc == 0) {
         TPM2_Packet_ParseU16(cmd, &operation);
         rc = FwParamLast(cmd, TPM_RC_3);
+        if (rc == 0 && operation > TPM_EO_BITCLEAR) {
+            rc = TPM_RC_VALUE | TPM_RC_P | TPM_RC_3;
+        }
     }
 
 #ifdef DEBUG_WOLFTPM
