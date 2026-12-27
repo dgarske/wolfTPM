@@ -12323,7 +12323,7 @@ static TPM_RC FwCmd_Sign(FWTPM_CTX* ctx, TPM2_Packet* cmd,
         UINT16 sizeMismatch;
         word32 cmpLen;
         int diff;
-        hmacRc = FwComputeTicketHmac(ctx, ticketHier, obj->pub.nameAlg,
+        hmacRc = FwComputeTicketHmac(ctx, ticketHier, sigHashAlg,
             TPM_ST_HASHCHECK,
             digest.buffer, digest.size,
             NULL, 0,
@@ -24550,10 +24550,19 @@ static TPM_RC FwCmd_SignDigest(FWTPM_CTX* ctx, TPM2_Packet* cmd, int cmdSize,
         else {
             byte expectedHmac[TPM_MAX_DIGEST_SIZE];
             int expectedHmacSz = 0;
-            TPMI_ALG_HASH ticketHashAlg =
-                (obj->pub.type == TPM_ALG_HASH_MLDSA)
-                    ? obj->pub.parameters.hash_mldsaDetail.hashAlg
-                    : obj->pub.nameAlg;
+            /* the ticket is computed with the hash of the signing scheme */
+            TPMI_ALG_HASH ticketHashAlg = obj->pub.nameAlg;
+            if (obj->pub.type == TPM_ALG_HASH_MLDSA) {
+                ticketHashAlg = obj->pub.parameters.hash_mldsaDetail.hashAlg;
+            }
+            else if (obj->pub.type == TPM_ALG_RSA) {
+                ticketHashAlg =
+                    obj->pub.parameters.rsaDetail.scheme.details.anySig.hashAlg;
+            }
+            else if (obj->pub.type == TPM_ALG_ECC) {
+                ticketHashAlg =
+                    obj->pub.parameters.eccDetail.scheme.details.any.hashAlg;
+            }
 
             rc = FwComputeTicketHmac(ctx, validationHier, ticketHashAlg,
                 TPM_ST_HASHCHECK,

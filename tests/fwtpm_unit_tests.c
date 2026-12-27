@@ -47515,6 +47515,60 @@ static void test_fwtpm_sign_ticket_codes(void)
     FWTPM_Cleanup(&ctx);
     fwtpm_pass("Sign ticket codes:", 0);
 }
+
+#if defined(WOLFSSL_SHA384) && !defined(FWTPM_NO_HASH_CMDS)
+/* A TPM2_Hash ticket is computed with the hash of the digest, so Sign and
+ * SignDigest check it with the hash of the signing scheme, not the nameAlg
+ * of the key (Part 3 Sec.20.2) */
+static void test_fwtpm_sign_ticket_scheme_hash(void)
+{
+    FWTPM_CTX ctx;
+    byte p[128];
+    byte digest[2 + 32];
+    byte ticket[2 + 4 + 2 + 32];
+    UINT32 keyH;
+    int pos;
+
+    memset(&ctx, 0, sizeof(ctx));
+    AssertIntEQ(fwtpm_test_startup(&ctx), 0);
+
+    /* restricted signing key with nameAlg SHA-384 and ECDSA SHA-256 */
+    AssertIntEQ(SendCreatePrimaryEcc(&ctx, TPM_ALG_SHA384, 0x00050472,
+        TPM_ALG_NULL, TPM_ALG_ECDSA, TPM_ALG_NULL), TPM_RC_SUCCESS);
+    keyH = GetU32BE(gRsp + TPM2_HEADER_SIZE);
+
+    pos = 0;
+    PutU16BE(p + pos, 3); pos += 2;
+    memcpy(p + pos, "abc", 3); pos += 3;
+    PutU16BE(p + pos, TPM_ALG_SHA256); pos += 2;
+    PutU32BE(p + pos, TPM_RH_OWNER); pos += 4;
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_Hash, NULL, 0, 0, NULL, 0, p,
+        pos), TPM_RC_SUCCESS);
+    memcpy(digest, gRsp + TPM2_HEADER_SIZE, sizeof(digest));
+    memcpy(ticket, gRsp + TPM2_HEADER_SIZE + sizeof(digest), sizeof(ticket));
+    AssertIntEQ(GetU16BE(ticket + 6), 32);
+
+    pos = 0;
+    memcpy(p + pos, digest, sizeof(digest)); pos += (int)sizeof(digest);
+    PutU16BE(p + pos, TPM_ALG_NULL); pos += 2;
+    memcpy(p + pos, ticket, sizeof(ticket)); pos += (int)sizeof(ticket);
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_Sign, &keyH, 1, 1, NULL, 0, p,
+        pos), TPM_RC_SUCCESS);
+
+#ifdef WOLFTPM_MLDSA_SIGN
+    pos = 0;
+    PutU16BE(p + pos, 0); pos += 2; /* context */
+    memcpy(p + pos, digest, sizeof(digest)); pos += (int)sizeof(digest);
+    memcpy(p + pos, ticket, sizeof(ticket)); pos += (int)sizeof(ticket);
+    AssertIntEQ(SendHandleParams(&ctx, TPM_CC_SignDigest, &keyH, 1, 1, NULL,
+        0, p, pos), TPM_RC_SUCCESS);
+#endif
+
+    FlushHandle(&ctx, keyH);
+    FWTPM_Cleanup(&ctx);
+    fwtpm_pass("Sign ticket with the scheme hash:", 0);
+}
+#endif /* WOLFSSL_SHA384 && !FWTPM_NO_HASH_CMDS */
 #endif /* HAVE_ECC */
 
 /* The KDF of a keyedHash XOR scheme is a TPMI_ALG_KDF. */
@@ -48890,6 +48944,9 @@ int fwtpm_unit_tests(int argc, char *argv[])
     test_fwtpm_xor_scheme_kdf();
 #ifdef HAVE_ECC
     test_fwtpm_sign_ticket_codes();
+#if defined(WOLFSSL_SHA384) && !defined(FWTPM_NO_HASH_CMDS)
+    test_fwtpm_sign_ticket_scheme_hash();
+#endif
     test_fwtpm_unknown_alg_and_template_codes();
     test_fwtpm_unknown_name_alg_load();
 #endif
